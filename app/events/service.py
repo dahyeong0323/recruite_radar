@@ -78,7 +78,7 @@ class EventService:
     async def collect_bounded(self, cfg, http, as_of, **kwargs):
         collector = OfficialCollector(cfg, http)
         try:
-            async with asyncio.timeout(cfg.timeout_seconds):
+            async with asyncio.timeout(min(cfg.timeout_seconds, 45)):
                 return await collector.collect(as_of, **kwargs)
         except TimeoutError:
             batch = collector.result
