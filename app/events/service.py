@@ -464,7 +464,6 @@ class EventService:
     async def catch_up(self):
         """Restart recovery: persisted source due times and idempotent notification keys."""
         try:
-            await self.repair_records()
             await self.collect_due()
             await self.advance_lifecycle()
             await self.send_reminders()

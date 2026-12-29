@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import asyncio
 from datetime import timedelta
 
 from app.collectors.kofia import KofiaCollector
@@ -60,7 +59,7 @@ class RadarService:
         if self.settings.dry_run:
             return True
         async with GLOBAL_VAULT_LOCK:
-            result = await asyncio.to_thread(self._git().commit_and_push, message)
+            result = self._git().commit_and_push(message)
         return result.pushed
 
     def _collector(self, source: str):
@@ -120,7 +119,7 @@ class RadarService:
         try:
             if not self.settings.dry_run:
                 async with GLOBAL_VAULT_LOCK:
-                    sync_result = await asyncio.to_thread(self._git().sync_remote)
+                    sync_result = self._git().sync_remote()
                 if not sync_result.pushed:
                     raise RuntimeError(sync_result.message)
             async with collector:
