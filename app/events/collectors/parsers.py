@@ -77,9 +77,6 @@ def friends_items(html, config, as_of):
     modals = soup.select('.fok-modal-content')
     if not modals:
         if soup.select('.event-empty'): return []
-        headings = [heading.get_text(' ', strip=True).casefold() for heading in soup.select('h1, h2, h3, h4')]
-        if 'upcoming events' in headings and 'past events' in headings:
-            return []
         raise StructuralDrift('Friends of Korea modal event structure missing')
     items = []
     for node in modals:
