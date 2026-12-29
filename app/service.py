@@ -109,20 +109,8 @@ class RadarService:
         )
 
     async def collect_source(self, source: str, *, refresh: bool = False) -> dict:
-        try:
-            async with operation_lock(self.settings.vault_root):
-                return await self._collect_source_unlocked(source, refresh=refresh)
-        except OperationInProgress as error:
-            return {"source": source, "error": safe_exception(source, error, self.settings.secrets)}
-
-    async def _collect_source_unlocked(self, source: str, *, refresh: bool = False) -> dict:
         collector = self._collector(source)
         try:
-            if not self.settings.dry_run:
-                async with GLOBAL_VAULT_LOCK:
-                    sync_result = await asyncio.to_thread(self._git().sync_remote)
-                if not sync_result.pushed:
-                    raise RuntimeError(sync_result.message)
             async with collector:
                 refresh_ids = self._refresh_ids(source) if refresh else set()
                 kwargs = {
@@ -137,6 +125,19 @@ class RadarService:
                     kwargs["refresh_only"] = True
                     kwargs["max_pages"] = None
                 items = [] if refresh and not refresh_ids else await collector.collect(**kwargs)
+            async with operation_lock(self.settings.vault_root, timeout=120):
+                return await self._collect_source_unlocked(source, refresh=refresh, prepared=(collector, items))
+        except Exception as error:
+            return {"source": source, "error": safe_exception(source, error, self.settings.secrets)}
+
+    async def _collect_source_unlocked(self, source: str, *, refresh: bool = False, prepared=None) -> dict:
+        collector, items = prepared if prepared is not None else (self._collector(source), [])
+        try:
+            if not self.settings.dry_run:
+                async with GLOBAL_VAULT_LOCK:
+                    sync_result = await asyncio.to_thread(self._git().sync_remote)
+                if not sync_result.pushed:
+                    raise RuntimeError(sync_result.message)
             metrics = await self.pipeline.ingest(items, source=source)
             metrics.list_items_seen = len(items)
             metrics.new_source_items = len(items)

@@ -1,5 +1,4 @@
 from __future__ import annotations
-import asyncio
 import uuid
 from app.events.dedupe import match_event
 from app.events.lifecycle import apply_lifecycle
@@ -16,16 +15,13 @@ class EventPipeline:
         self.settings = settings
         self.repository = EventRepository(settings)
 
-    async def ingest(self, items, *, suppress_alerts=False, rebuild=True):
-        if not items:
-            return {'created': 0, 'updated': 0, 'ambiguous': [], 'errors': []}
-        events = await asyncio.to_thread(self.repository.load)
+    async def ingest(self, items, *, suppress_alerts=False):
+        events = self.repository.load()
         result = {'created': 0, 'updated': 0, 'ambiguous': [], 'errors': []}
         if self.repository.errors:
             result['errors'] = [{'error': 'canonical Event notes need repair before ingestion', 'notes': self.repository.errors}]
             return result
         for item in items:
-            await asyncio.sleep(0)
             try:
                 item = normalize_item(item, self.settings)
                 decision = match_event(item, events)
@@ -100,7 +96,6 @@ class EventPipeline:
                         child.related_event_ids=sorted(set(child.related_event_ids+[parent.event_id]))
                         parent.related_event_ids=sorted(set(parent.related_event_ids+[child.event_id]))
                         await self.repository.upsert(child);await self.repository.upsert(parent)
-        if rebuild:
-            async with GLOBAL_VAULT_LOCK:
-                await asyncio.to_thread(self.repository.rebuild)
+        async with GLOBAL_VAULT_LOCK:
+            self.repository.rebuild()
         return result
