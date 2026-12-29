@@ -16,7 +16,9 @@ class EventPipeline:
         self.settings = settings
         self.repository = EventRepository(settings)
 
-    async def ingest(self, items, *, suppress_alerts=False):
+    async def ingest(self, items, *, suppress_alerts=False, rebuild=True):
+        if not items:
+            return {'created': 0, 'updated': 0, 'ambiguous': [], 'errors': []}
         events = await asyncio.to_thread(self.repository.load)
         result = {'created': 0, 'updated': 0, 'ambiguous': [], 'errors': []}
         if self.repository.errors:
@@ -98,6 +100,7 @@ class EventPipeline:
                         child.related_event_ids=sorted(set(child.related_event_ids+[parent.event_id]))
                         parent.related_event_ids=sorted(set(parent.related_event_ids+[child.event_id]))
                         await self.repository.upsert(child);await self.repository.upsert(parent)
-        async with GLOBAL_VAULT_LOCK:
-            await asyncio.to_thread(self.repository.rebuild)
+        if rebuild:
+            async with GLOBAL_VAULT_LOCK:
+                await asyncio.to_thread(self.repository.rebuild)
         return result

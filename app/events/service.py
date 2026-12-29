@@ -180,7 +180,7 @@ class EventService:
                         await asyncio.sleep(0)
                         if run['outcome'] in {'failed', 'blocked', 'structural_drift'}:
                             result['source_failures'].append({'source': run['source'], 'outcome': run['outcome'], 'errors': run['errors']})
-                        metrics = await self.pipeline.ingest([EventSourceItem.model_validate(i) for i in run['items']], suppress_alerts=stage.get('suppress_alerts', False))
+                        metrics = await self.pipeline.ingest([EventSourceItem.model_validate(i) for i in run['items']], suppress_alerts=stage.get('suppress_alerts', False), rebuild=False)
                         result['created'] += metrics['created']; result['updated'] += metrics['updated']
                         result['errors'].extend(metrics['errors'])
                         if metrics['errors']: continue
@@ -231,6 +231,9 @@ class EventService:
                             state.setdefault('dedupe_review', []).extend(metrics['ambiguous'])
                         record_log(self.repository, {**run, 'items': len(run['items']), 'metrics': metrics, 'run_id': path.stem}, stamp, self.settings.secrets)
                     consumed.append(path)
+                if files:
+                    async with GLOBAL_VAULT_LOCK:
+                        await asyncio.to_thread(self.repository.rebuild)
                 write_json(self.repository.system / 'state.json', state)
                 write_json(self.repository.system / 'discovery_queue.json', queue)
                 write_health(self.repository, self.health())
