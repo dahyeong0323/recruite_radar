@@ -466,6 +466,11 @@ class EventService:
     async def catch_up(self):
         """Restart recovery: persisted source due times and idempotent notification keys."""
         try:
+            while any(self.spool.glob('*.json')):
+                result = await self.apply_staged()
+                if result.get('errors') or result.get('deferred'):
+                    break
+                await asyncio.sleep(1)
             await self.collect_due()
             await self.advance_lifecycle()
             await self.send_reminders()
