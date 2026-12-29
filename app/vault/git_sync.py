@@ -178,9 +178,13 @@ class GitSync:
         checkout = self._run(*checkout_args)
         if checkout.returncode != 0:
             raise self._failure("git checkout", checkout)
-        pull = self._run("pull", "--rebase", "origin", self.branch)
+        # Fetch above already updated the remote reference. Avoid a second
+        # network round trip for every operation.
+        pull = self._run("merge", "--ff-only", f"origin/{self.branch}")
         if pull.returncode != 0:
-            raise self._failure("git pull --rebase", pull)
+            pull = self._run("rebase", f"origin/{self.branch}")
+        if pull.returncode != 0:
+            raise self._failure("git update from fetched branch", pull)
         ahead_recovery = self._push_local_ahead_commits()
         if not ahead_recovery.pushed:
             raise VaultCheckoutError(ahead_recovery.message)
