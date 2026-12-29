@@ -167,15 +167,17 @@ class EventService:
         try:
             async with operation_lock(self.settings.vault_root):
                 await self.sync()
-                files = sorted(self.spool.glob('*.json'), key=lambda p: datetime.fromisoformat(read_json(p, {})['as_of']))
+                files = sorted(self.spool.glob('*.json'), key=lambda p: datetime.fromisoformat(read_json(p, {})['as_of']))[:1]
                 result = {'created': 0, 'updated': 0, 'errors': [], 'source_failures': []}
                 consumed = []
                 state = read_json(self.repository.system / 'state.json', {'sources': {}})
                 queue = read_json(self.repository.system / 'discovery_queue.json', {'signals': {}})
                 for path in files:
+                    await asyncio.sleep(0)
                     stage = read_json(path, {})
                     stamp = datetime.fromisoformat(stage['as_of'])
                     for run in stage['runs']:
+                        await asyncio.sleep(0)
                         if run['outcome'] in {'failed', 'blocked', 'structural_drift'}:
                             result['source_failures'].append({'source': run['source'], 'outcome': run['outcome'], 'errors': run['errors']})
                         metrics = await self.pipeline.ingest([EventSourceItem.model_validate(i) for i in run['items']], suppress_alerts=stage.get('suppress_alerts', False))
