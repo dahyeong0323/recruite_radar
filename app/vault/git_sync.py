@@ -75,7 +75,7 @@ class GitSync:
     def _run(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["git", *args], cwd=cwd or self.repo_root, env=self._git_env(),
-            text=True, encoding="utf-8", errors="replace", capture_output=True, check=False,
+            text=True, encoding="utf-8", errors="replace", capture_output=True, check=False, timeout=30,
         )
 
     def _failure(self, operation: str, result: subprocess.CompletedProcess[str]) -> VaultCheckoutError:
