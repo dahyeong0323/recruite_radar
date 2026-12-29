@@ -165,7 +165,7 @@ class EventService:
 
     async def apply_staged(self):
         try:
-            async with operation_lock(self.settings.vault_root):
+            async with operation_lock(self.settings.vault_root, timeout=120):
                 await self.sync()
                 files = sorted(self.spool.glob('*.json'), key=lambda p: datetime.fromisoformat(read_json(p, {})['as_of']))[:1]
                 result = {'created': 0, 'updated': 0, 'errors': [], 'source_failures': []}
