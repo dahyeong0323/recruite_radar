@@ -98,13 +98,22 @@ class EventService:
             as_of, runs = self.clock(), []
             http = EventHttp(self.settings)
             try:
+                async def collect_one(cfg, cursor):
+                    return await self.collect_bounded(cfg, http, as_of, **({'cursor': cursor} if cursor else {}))
+                due_configs = []
                 for cfg in self.configs:
                     if not cfg.enabled or source and cfg.id != source: continue
                     row = state.get('sources', {}).get(cfg.id, {})
                     due = datetime.fromisoformat(row['next_due_at']) if row.get('next_due_at') else None
                     if due and due > as_of and not force: continue
+                    due_configs.append((cfg, row))
+                batches = await asyncio.gather(*(collect_one(cfg, None) for cfg, _ in due_configs), return_exceptions=True)
+                for (cfg, row), batch in zip(due_configs, batches):
+                    if isinstance(batch, BaseException):
+                        runs.append({'source': cfg.id, 'items': [], 'signals': [], 'outcome': 'failed',
+                                     'errors': [type(batch).__name__], 'complete': False})
+                        continue
                     # Always scan the head so a long historical backlog cannot hide new events.
-                    batch = await self.collect_bounded(cfg, http, as_of)
                     if row.get('cursor') and row['cursor'] != cfg.url:
                         backlog = await self.collect_bounded(cfg, http, as_of, cursor=row['cursor'])
                         batch.items.extend(backlog.items); batch.signals.extend(backlog.signals)
@@ -127,15 +136,14 @@ class EventService:
                     ranked = sorted(old, key=lambda kv: (not bool(re.search(ACTION, kv[1].get('title','')+' '+kv[1].get('snippet',''), re.I)), kv[1].get('discovered_at','')))
                     first = old[:5]
                     pending = first + [kv for kv in ranked if kv[0] not in {k for k,_ in first}][:15]
-                for key, signal in pending[:20]:
+                async def process_signal(key, signal):
                     if self.settings.event_coverage_enabled:
                         try:
                             from app.events.coverage_discovery import source_for_url
                             cfg = source_for_url(self.configs, signal['url'])
                         except Exception as error:
-                            runs.append({'source':signal['source'],'items':[],'queue_key':key,'signals':[],
+                            return ({'source':signal['source'],'items':[],'queue_key':key,'signals':[],
                                          'outcome':'blocked','errors':[type(error).__name__]})
-                            continue
                     else:
                         cfg = None
                     cfg = cfg or next((c for c in self.configs if c.id == signal['source']), None)
@@ -152,10 +160,16 @@ class EventService:
                             items = ir_items(json.loads(html),cfg,signal['url'],as_of)
                         else:
                             items = html_detail(html, cfg, signal['url'], as_of, signal.get('source_id'))
-                        runs.append({'source': cfg.id, 'items': [i.model_dump(mode='json') for i in items], 'queue_key': key,
+                        return ({'source': cfg.id, 'items': [i.model_dump(mode='json') for i in items], 'queue_key': key,
                                      'signals': [], 'outcome': 'success' if items else 'unparsed' if self.settings.event_coverage_enabled else 'rejected', 'errors': []})
                     except Exception as error:
-                        runs.append({'source': cfg.id, 'items': [], 'queue_key': key, 'signals': [], 'outcome': 'failed', 'errors': [type(error).__name__]})
+                        return ({'source': cfg.id, 'items': [], 'queue_key': key, 'signals': [], 'outcome': 'failed', 'errors': [type(error).__name__]})
+                slots = asyncio.Semaphore(4)
+                async def limited_signal(key, signal):
+                    async with slots:
+                        return await process_signal(key, signal)
+                processed = await asyncio.gather(*(limited_signal(k, v) for k, v in pending[:20]), return_exceptions=True)
+                runs.extend(r for r in processed if isinstance(r, dict))
             finally:
                 await http.close()
             if runs:
@@ -165,20 +179,22 @@ class EventService:
 
     async def apply_staged(self):
         try:
-            async with operation_lock(self.settings.vault_root):
+            async with operation_lock(self.settings.vault_root, timeout=120):
                 await self.sync()
-                files = sorted(self.spool.glob('*.json'), key=lambda p: datetime.fromisoformat(read_json(p, {})['as_of']))
+                files = sorted(self.spool.glob('*.json'), key=lambda p: datetime.fromisoformat(read_json(p, {})['as_of']))[:1]
                 result = {'created': 0, 'updated': 0, 'errors': [], 'source_failures': []}
                 consumed = []
                 state = read_json(self.repository.system / 'state.json', {'sources': {}})
                 queue = read_json(self.repository.system / 'discovery_queue.json', {'signals': {}})
                 for path in files:
+                    await asyncio.sleep(0)
                     stage = read_json(path, {})
                     stamp = datetime.fromisoformat(stage['as_of'])
                     for run in stage['runs']:
+                        await asyncio.sleep(0)
                         if run['outcome'] in {'failed', 'blocked', 'structural_drift'}:
                             result['source_failures'].append({'source': run['source'], 'outcome': run['outcome'], 'errors': run['errors']})
-                        metrics = await self.pipeline.ingest([EventSourceItem.model_validate(i) for i in run['items']], suppress_alerts=stage.get('suppress_alerts', False))
+                        metrics = await self.pipeline.ingest([EventSourceItem.model_validate(i) for i in run['items']], suppress_alerts=stage.get('suppress_alerts', False), rebuild=False)
                         result['created'] += metrics['created']; result['updated'] += metrics['updated']
                         result['errors'].extend(metrics['errors'])
                         if metrics['errors']: continue
@@ -229,6 +245,9 @@ class EventService:
                             state.setdefault('dedupe_review', []).extend(metrics['ambiguous'])
                         record_log(self.repository, {**run, 'items': len(run['items']), 'metrics': metrics, 'run_id': path.stem}, stamp, self.settings.secrets)
                     consumed.append(path)
+                if files:
+                    async with GLOBAL_VAULT_LOCK:
+                        await asyncio.to_thread(self.repository.rebuild)
                 write_json(self.repository.system / 'state.json', state)
                 write_json(self.repository.system / 'discovery_queue.json', queue)
                 write_health(self.repository, self.health())
@@ -329,7 +348,9 @@ class EventService:
             async with operation_lock(self.settings.vault_root):
                 await self.sync()
                 stamp = self.clock()
-                for event in self.repository.load():
+                changed = False
+                for event in await asyncio.to_thread(self.repository.load):
+                    await asyncio.sleep(0)
                     old = event.material_fingerprint
                     event.facts = apply_lifecycle(event.facts, stamp)
                     old_assessment = event.assessment_status
@@ -340,8 +361,11 @@ class EventService:
                     if old != event.material_fingerprint or old_assessment != event.assessment_status:
                         event.changes.append({'at': stamp.isoformat(), 'change': 'lifecycle advanced'})
                         await self.repository.upsert(event)
-                async with GLOBAL_VAULT_LOCK: self.repository.rebuild()
-                await self.persist('radar: advance Event lifecycle')
+                        changed = True
+                if changed:
+                    async with GLOBAL_VAULT_LOCK:
+                        await asyncio.to_thread(self.repository.rebuild)
+                    await self.persist('radar: advance Event lifecycle')
         except OperationInProgress: return {'deferred': True}
 
     async def dispatch_outbox(self):
@@ -464,7 +488,11 @@ class EventService:
     async def catch_up(self):
         """Restart recovery: persisted source due times and idempotent notification keys."""
         try:
-            await self.repair_records()
+            while any(self.spool.glob('*.json')):
+                result = await self.apply_staged()
+                if result.get('errors') or result.get('deferred'):
+                    break
+                await asyncio.sleep(1)
             await self.collect_due()
             await self.advance_lifecycle()
             await self.send_reminders()
