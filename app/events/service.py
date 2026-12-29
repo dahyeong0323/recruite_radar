@@ -98,13 +98,22 @@ class EventService:
             as_of, runs = self.clock(), []
             http = EventHttp(self.settings)
             try:
+                async def collect_one(cfg, cursor):
+                    return await self.collect_bounded(cfg, http, as_of, **({'cursor': cursor} if cursor else {}))
+                due_configs = []
                 for cfg in self.configs:
                     if not cfg.enabled or source and cfg.id != source: continue
                     row = state.get('sources', {}).get(cfg.id, {})
                     due = datetime.fromisoformat(row['next_due_at']) if row.get('next_due_at') else None
                     if due and due > as_of and not force: continue
+                    due_configs.append((cfg, row))
+                batches = await asyncio.gather(*(collect_one(cfg, None) for cfg, _ in due_configs), return_exceptions=True)
+                for (cfg, row), batch in zip(due_configs, batches):
+                    if isinstance(batch, BaseException):
+                        runs.append({'source': cfg.id, 'items': [], 'signals': [], 'outcome': 'failed',
+                                     'errors': [type(batch).__name__], 'complete': False})
+                        continue
                     # Always scan the head so a long historical backlog cannot hide new events.
-                    batch = await self.collect_bounded(cfg, http, as_of)
                     if row.get('cursor') and row['cursor'] != cfg.url:
                         backlog = await self.collect_bounded(cfg, http, as_of, cursor=row['cursor'])
                         batch.items.extend(backlog.items); batch.signals.extend(backlog.signals)
