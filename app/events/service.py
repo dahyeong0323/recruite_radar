@@ -136,15 +136,14 @@ class EventService:
                     ranked = sorted(old, key=lambda kv: (not bool(re.search(ACTION, kv[1].get('title','')+' '+kv[1].get('snippet',''), re.I)), kv[1].get('discovered_at','')))
                     first = old[:5]
                     pending = first + [kv for kv in ranked if kv[0] not in {k for k,_ in first}][:15]
-                for key, signal in pending[:20]:
+                async def process_signal(key, signal):
                     if self.settings.event_coverage_enabled:
                         try:
                             from app.events.coverage_discovery import source_for_url
                             cfg = source_for_url(self.configs, signal['url'])
                         except Exception as error:
-                            runs.append({'source':signal['source'],'items':[],'queue_key':key,'signals':[],
+                            return ({'source':signal['source'],'items':[],'queue_key':key,'signals':[],
                                          'outcome':'blocked','errors':[type(error).__name__]})
-                            continue
                     else:
                         cfg = None
                     cfg = cfg or next((c for c in self.configs if c.id == signal['source']), None)
@@ -161,10 +160,16 @@ class EventService:
                             items = ir_items(json.loads(html),cfg,signal['url'],as_of)
                         else:
                             items = html_detail(html, cfg, signal['url'], as_of, signal.get('source_id'))
-                        runs.append({'source': cfg.id, 'items': [i.model_dump(mode='json') for i in items], 'queue_key': key,
+                        return ({'source': cfg.id, 'items': [i.model_dump(mode='json') for i in items], 'queue_key': key,
                                      'signals': [], 'outcome': 'success' if items else 'unparsed' if self.settings.event_coverage_enabled else 'rejected', 'errors': []})
                     except Exception as error:
-                        runs.append({'source': cfg.id, 'items': [], 'queue_key': key, 'signals': [], 'outcome': 'failed', 'errors': [type(error).__name__]})
+                        return ({'source': cfg.id, 'items': [], 'queue_key': key, 'signals': [], 'outcome': 'failed', 'errors': [type(error).__name__]})
+                slots = asyncio.Semaphore(4)
+                async def limited_signal(key, signal):
+                    async with slots:
+                        return await process_signal(key, signal)
+                processed = await asyncio.gather(*(limited_signal(k, v) for k, v in pending[:20]), return_exceptions=True)
+                runs.extend(r for r in processed if isinstance(r, dict))
             finally:
                 await http.close()
             if runs:
