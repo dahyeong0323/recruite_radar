@@ -5,6 +5,7 @@ import subprocess
 import base64
 import hashlib
 import shlex
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,6 +85,16 @@ class GitSync:
     def _fetch_branch(self) -> subprocess.CompletedProcess[str]:
         refspec = f"+refs/heads/{self.branch}:refs/remotes/origin/{self.branch}"
         return self._run("fetch", "origin", refspec)
+
+    def _maintain_objects(self) -> None:
+        """Bound loose Git objects when sufficient workspace is available."""
+        try:
+            if shutil.disk_usage(self.repo_root).free < 64 * 1024 * 1024:
+                return
+            self._run("-c", "gc.auto=1000", "-c", "gc.autoDetach=false",
+                      "-c", "gc.pruneExpire=never", "gc", "--auto")
+        except OSError:
+            pass
 
     def _push_local_ahead_commits(self) -> GitResult:
         """Recover commits that were created locally but never reached origin."""
@@ -198,6 +209,7 @@ class GitSync:
         for _ in range(self.retries):
             push = self._run("push", "origin", self.branch)
             if push.returncode == 0:
+                self._maintain_objects()
                 return GitResult(True, True, "pushed")
             fetch = self._fetch_branch()
             if fetch.returncode != 0:

@@ -6,14 +6,14 @@ import re
 from typing import Any
 
 import yaml
+from app.config_paths import config_directory
 
 
 @lru_cache(maxsize=4)
 def load_content_watchlist(project_root: str | Path | None = None) -> list[dict[str, Any]]:
-    root = Path(project_root) if project_root else Path(__file__).resolve().parents[1]
-    path = root / "config" / "content_watchlist.yaml"
+    path = Path(project_root) / "config" / "content_watchlist.yaml" if project_root else config_directory() / "content_watchlist.yaml"
     if not path.exists():
-        path = Path(__file__).resolve().parents[1] / "config" / "content_watchlist.yaml"
+        path = config_directory() / "content_watchlist.yaml"
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     companies = data.get("companies") or []
     if not isinstance(companies, list):

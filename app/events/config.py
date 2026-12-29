@@ -2,16 +2,17 @@ from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 import yaml
+from app.config_paths import config_directory
 
 
 def default_organization_aliases():
-    path=Path(__file__).resolve().parents[2]/'config/events/organizers.yaml'
+    path=config_directory()/'events/organizers.yaml'
     data=yaml.safe_load(path.read_text(encoding='utf-8')) if path.exists() else {}
     return {row['name']:row.get('aliases',[]) for row in (data or {}).get('organizations',[]) if row.get('korean')}
 
 
 def default_route_aliases():
-    path=Path(__file__).resolve().parents[2]/'config/events/coverage.yaml'
+    path=config_directory()/'events/coverage.yaml'
     return (yaml.safe_load(path.read_text(encoding='utf-8')) or {}).get('route_cities',{}) if path.exists() else {}
 
 
@@ -57,7 +58,7 @@ class EventSourceConfig(BaseModel):
 def config_data(settings, name: str) -> dict:
     path = settings.project_root / 'config' / 'events' / (name + '.yaml')
     if not path.exists():
-        path = Path(__file__).resolve().parents[2] / 'config' / 'events' / (name + '.yaml')
+        path = config_directory() / 'events' / (name + '.yaml')
     data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
     if not isinstance(data, dict):
         raise ValueError(f'{name} must be a mapping')

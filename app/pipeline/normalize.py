@@ -4,13 +4,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+from app.config_paths import config_directory
 
 from app.models import SourceItem
 from app.utils.text import clean_text, normalize_company, normalize_title
 
 
 def _load_aliases() -> dict[str, list[str]]:
-    path = Path(__file__).resolve().parents[2] / "config" / "company_aliases.yaml"
+    path = config_directory() / "company_aliases.yaml"
     if not path.exists():
         return {}
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}

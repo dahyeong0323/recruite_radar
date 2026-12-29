@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from app.config_paths import project_directory
 
 SUPPORTED_SOURCES = ("kvca", "vcs", "kofia", "saramin")
 ALL_SOURCES = (*SUPPORTED_SOURCES, "company", "linkareer", "jobkorea")
@@ -106,7 +107,9 @@ class Settings:
 
 
 def load_settings(project_root: Path | None = None) -> Settings:
-    root = (project_root or Path(__file__).resolve().parents[1]).resolve()
+    # The production image installs the package non-editably. Its module
+    # directory is in site-packages, while configuration lives in /app.
+    root = (project_root or project_directory()).resolve()
     _load_dotenv(root)
     dry_run = _bool_env("DRY_RUN", True)
     configured_vault = os.getenv("VAULT_ROOT")

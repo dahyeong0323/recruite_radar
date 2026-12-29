@@ -4,13 +4,14 @@ from datetime import date, datetime
 from pathlib import Path
 
 import yaml
+from app.config_paths import config_directory
 
 from app.models import ClassificationResult
 from app.utils.dates import days_until
 
 
 def _weights() -> dict:
-    path = Path(__file__).resolve().parents[2] / "config" / "scoring.yaml"
+    path = config_directory() / "scoring.yaml"
     if not path.exists():
         return {}
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}

@@ -1,14 +1,13 @@
 """Non-finance priority reflects career fit, independently of application checks."""
 from pathlib import Path
 import yaml
+from app.config_paths import config_directory
 
 from app.models import ClassificationResult, SourceItem
 
 
 def apply_job_fit(result: ClassificationResult, item: SourceItem, tier: str | None, *, europe: bool = False) -> ClassificationResult:
-    path = Path(__file__).resolve().parents[2] / 'config/content_scoring.yaml'
-    if not path.exists():
-        path = Path.cwd() / 'config/content_scoring.yaml'
+    path = config_directory() / 'content_scoring.yaml'
     rules = yaml.safe_load(path.read_text(encoding='utf-8'))
     weights = rules['job_fit']
     score = int(weights[tier]) if tier else int(result.job_fit_score or 0)

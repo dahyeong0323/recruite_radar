@@ -83,7 +83,8 @@ class DiscoveryCollector(CollectorBase):
     def _keywords(self) -> list[str]:
         path = self.settings.project_root / "config" / "discovery_keywords.yaml"
         if not path.exists():
-            path = Path(__file__).resolve().parents[2] / "config" / "discovery_keywords.yaml"
+            from app.config_paths import config_directory
+            path = config_directory() / "discovery_keywords.yaml"
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         return [str(row["term"]) for row in data.get("keywords", []) if isinstance(row, dict) and row.get("term")]
 
