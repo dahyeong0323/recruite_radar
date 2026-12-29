@@ -334,7 +334,9 @@ class EventService:
             async with operation_lock(self.settings.vault_root):
                 await self.sync()
                 stamp = self.clock()
-                for event in self.repository.load():
+                changed = False
+                for event in await asyncio.to_thread(self.repository.load):
+                    await asyncio.sleep(0)
                     old = event.material_fingerprint
                     event.facts = apply_lifecycle(event.facts, stamp)
                     old_assessment = event.assessment_status
@@ -345,8 +347,11 @@ class EventService:
                     if old != event.material_fingerprint or old_assessment != event.assessment_status:
                         event.changes.append({'at': stamp.isoformat(), 'change': 'lifecycle advanced'})
                         await self.repository.upsert(event)
-                async with GLOBAL_VAULT_LOCK: self.repository.rebuild()
-                await self.persist('radar: advance Event lifecycle')
+                        changed = True
+                if changed:
+                    async with GLOBAL_VAULT_LOCK:
+                        await asyncio.to_thread(self.repository.rebuild)
+                    await self.persist('radar: advance Event lifecycle')
         except OperationInProgress: return {'deferred': True}
 
     async def dispatch_outbox(self):
