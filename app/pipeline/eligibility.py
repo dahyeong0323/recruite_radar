@@ -3,7 +3,7 @@ from datetime import date
 
 from app.pipeline.candidates import config, has, token
 from app.pipeline.content import _duration, _summer_fit
-from app.utils.clock import today
+from app.utils.clock import today, local_date
 
 
 def evaluate(item, sec):
@@ -25,7 +25,9 @@ def evaluate(item, sec):
     years = re.search(
         r"경력(\d{1,2})(?:[~\-](\d{1,2}))?년|(\d{1,2})년이상(?:경력|필수)", flat
     )
-    low = int(years[1] or years[3]) if years else None
+    related = re.search(r"(?:관련(?:업무|실무|분야|직무)|실무|경험)(?:경력|경험)?(\d{1,2})년이상", flat)
+    english = re.search(r"(\d{1,2})\s*\+?\s*years?\s+(?:of\s+)?(?:relevant\s+|professional\s+|work\s+)?experience", text, re.I)
+    low = int(years[1] or years[3]) if years else int((related or english)[1]) if related or english else None
     high = int(years[2]) if years and years[2] else None
     intern = has("인턴(?!경험)|체험형", flat) or token("intern(ship)?", text)
     new = has("신입", text) or token(
@@ -33,7 +35,8 @@ def evaluate(item, sec):
     )
     open_rank = has("경력(무관|불문)", flat) or low == 0
     mixed = (new or intern) and has(r"(?:및|또는|/|·|,|&|신입)경력(?!무관|불문)", flat)
-    if mixed or new or open_rank:
+    mixed |= new and has(r"신입(?:및|또는|/|·|,|&)?경력|경력(?:및|또는|/|·|,|&)?신입|entry.levelorexperienced", flat)
+    if mixed or open_rank or new and low is None:
         low = 0
     senior = has("경력직|시니어|senior|부장급|파트장|경력사원|경력채용|경력자모집", text) or bool(low)
     if has(r"경력\s*(?:\(|채용|모집|공고|$)", item.title_raw):
@@ -42,7 +45,7 @@ def evaluate(item, sec):
         "Mixed"
         if mixed
         else "Experienced"
-        if senior and not (new or open_rank)
+        if senior and not open_rank
         else "Intern"
         if intern
         else "New Graduate"
@@ -59,8 +62,12 @@ def evaluate(item, sec):
     )
     month = f"{cutoff[1]}-{int(cutoff[2]):02}" if cutoff else None
     only = has("기?졸업자(만|에한)|학위소지자만|기졸업자필수", flat)
+    student_lines = re.split(r"\n|(?<=불가)\s+|(?<=가능)\s+|\s*\+\s*", text)
+    student_text = "\n".join(x for x in student_lines
+                             if not has(r"대학원|석사|박사|graduate students?", x) or has(r"학부|undergraduate", x))
+    student_flat = re.sub(r"\s+", "", student_text)
     no = (
-        has("재학생(지원)?(불가|제외|불가능)|졸업예정자(만|에한)|학위소지자필수", flat)
+        has("재학생(지원)?(불가|제외|불가능)|졸업예정자(만|에한)|학위소지자필수", student_flat)
         or (
             has("학위소지|기졸업자및졸업예정자|졸업예정자대상", flat)
             and not has("재학|휴학", flat)
@@ -73,7 +80,7 @@ def evaluate(item, sec):
         else True
         if has(
             r"재학생?(및휴학생?)?(지원)?(가능|포함|허용)|재학/휴학|재학또는휴학|undergraduates?welcome",
-            flat,
+            student_flat,
         )
         else None
     )
@@ -104,6 +111,10 @@ def evaluate(item, sec):
         negatives.append("필수 경력 확인")
     if available == "outside":
         negatives.append("가능 기간 밖")
+    if has(r"국내(?:4년제)?(?:대학|대학교|대학의|대학에)", student_flat) and not has(r"국내외|해외대학", student_flat):
+        checks.append("해외 대학 재학생 지원 가능 여부")
+        if student is True:
+            student = None
     if student is None:
         checks.append("재학생 자격")
     if rank in ("Mixed", "Unknown"):
@@ -127,7 +138,12 @@ def evaluate(item, sec):
         checks.append("해외 근무지")
     if not location:
         checks.append("근무지")
-    if item.active is False or item.deadline and item.deadline.date() < today():
+    deadline = item.deadline
+    if deadline and deadline.tzinfo:
+        deadline = local_date(deadline, "Asia/Seoul")
+    elif deadline:
+        deadline = deadline.date()
+    if item.active is False or deadline and deadline < today("Asia/Seoul"):
         negatives.append("마감")
     status = (
         "ineligible" if negatives else "needs_verification" if checks else "eligible"
@@ -143,7 +159,7 @@ def evaluate(item, sec):
         experience_min=low,
         experience_max=high,
         student_eligible=student,
-        student_eligibility=next((x for x in text.splitlines() if "재학" in x), None),
+        student_eligibility=next((x for x in student_text.splitlines() if "재학" in x), None),
         leave_eligible=False
         if has("휴학생(지원)?(불가|제외)", flat)
         else True

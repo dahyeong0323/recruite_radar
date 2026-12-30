@@ -17,6 +17,7 @@ from app.health.readiness import readiness
 from app.utils.security import safe_exception
 from app.vault.frontmatter import atomic_write_text
 import json
+import logging
 
 
 settings = load_settings()
@@ -46,7 +47,13 @@ async def lifespan(app: FastAPI):
     ready, reasons = readiness(settings)
     if not ready:
         raise RuntimeError("production readiness failed: " + "; ".join(reasons))
+    logging.getLogger("radar.startup").info(
+        "scheduler=%s enabled=%s sources=%s career_v3=%s event_radar=%s coverage=%s provider=%s",
+        type(scheduler).__module__, settings.scheduler_enabled, settings.enabled_sources,
+        settings.career_v3, settings.event_radar_enabled, settings.event_coverage_enabled, settings.event_search_provider)
     if settings.scheduler_enabled:
+        if not settings.dry_run and not hasattr(scheduler, "add_listener"):
+            raise RuntimeError("APScheduler is required in production")
         scheduler.start()
     _lifespan_active = True
     if event_service and settings.scheduler_enabled:
@@ -82,9 +89,15 @@ async def health() -> dict:
         "dry_run": settings.dry_run, "reasons": reasons, "sources": service._health_rows(),
     }
     if event_service:
-        result["events"] = event_service.health()
+        result["events"] = event_service.health(cached=True)
     elif event_initialization_error:
         result["events"] = {"status": "FAILED", "reason": "Event initialization failed: " + event_initialization_error}
+    event_status = result.get("events", {}).get("status")
+    if event_status == "FAILED" or event_status == "DEGRADED" and status == "HEALTHY":
+        result["status"] = event_status
+    if event_initialization_error:
+        result["ready"] = False
+        result["reasons"] = [*reasons, "Event initialization failed"]
     return result
 
 
@@ -96,6 +109,8 @@ async def livez() -> dict:
 @app.get("/readyz")
 async def readyz() -> dict:
     ready, reasons = readiness(settings)
+    if event_initialization_error:
+        ready, reasons = False, [*reasons, "Event initialization failed"]
     if not ready:
         raise HTTPException(status_code=503, detail={"status": "not_ready", "reasons": reasons})
     return {"status": "ready", "dry_run": settings.dry_run}

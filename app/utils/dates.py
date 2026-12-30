@@ -48,14 +48,15 @@ def parse_datetime_text(value: str | None, *, default_tz: ZoneInfo = SEOUL) -> d
 def parse_deadline(value: str | None) -> datetime | None:
     if not value:
         return None
-    if re.search(r"상시|채용시|수시", value):
-        return None
-    dates = re.findall(r"20\d{2}\s*[./년-]\s*\d{1,2}\s*[./월-]\s*\d{1,2}", value)
-    if not dates:
-        dates = re.findall(r"20\d{2}[./-]\d{1,2}[./-]\d{1,2}", value)
-    if not dates:
-        return None
-    return parse_datetime_text(dates[-1])
+    pattern = r"20\d{2}\s*[./년-]\s*\d{1,2}\s*[./월-]\s*\d{1,2}"
+    context = re.split(r"면접|인터뷰|합격자 발표|입사일|근무 시작|전형 결과", value, maxsplit=1)[0]
+    label = re.search(r"(?:접수|지원|채용)\s*(?:마감(?:일)?|기간|기한)|마감(?:일)?", context)
+    if label:
+        context = context[label.end():]
+    dates = re.findall(pattern, context)
+    if dates:
+        return parse_datetime_text(dates[-1])
+    return None
 
 
 def days_until(deadline: date | datetime | None, today: date | None = None) -> int | None:

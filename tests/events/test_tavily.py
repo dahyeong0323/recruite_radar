@@ -72,3 +72,19 @@ def test_search_catchup_respects_recent_reservations(settings, monkeypatch):
         'one': {'last_reserved_at': (STAMP - timedelta(hours=7)).isoformat()}}}})
     assert asyncio.run(service.catch_up_search())['outcome'] == 'success'
     assert search.await_count == 2
+
+
+def test_rate_limit_stops_other_slots_after_restart(settings, monkeypatch):
+    s = replace(settings, event_coverage_enabled=True, event_search_provider='tavily', tavily_api_key='test-key')
+    client = AsyncMock()
+    post = client.__aenter__.return_value.post
+    post.return_value = httpx.Response(429, headers={'Retry-After': '3600'}, request=httpx.Request('POST', 'https://example.com'))
+    monkeypatch.setattr('app.events.coverage_discovery.httpx.AsyncClient', lambda **kwargs: client)
+    monkeypatch.setattr('app.events.coverage_discovery.EventHttp', lambda _: AsyncMock())
+    for minute in [0, 10]:
+        service = EventService(s)
+        service.clock = lambda: STAMP + timedelta(minutes=minute)
+        assert asyncio.run(discover(service))['outcome'] == 'rate_limited'
+    assert post.await_count == 1
+    ledger = read_json(service.repository.system / 'state.json', {})['search']
+    assert ledger['daily_used'] == ledger['provider_attempts']['tavily'] == 1

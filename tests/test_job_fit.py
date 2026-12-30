@@ -85,7 +85,9 @@ def test_saved_a_alert_includes_checks_and_is_not_resent(settings, monkeypatch):
 
     class Telegram:
         def __init__(self, token): pass
-        async def send_message(self, chat, text, **kwargs): messages.append(text)
+        async def send_message(self, chat, text, **kwargs):
+            messages.append(text)
+            return {"ok": True, "result": {"message_id": 1}}
         async def close(self): pass
 
     async def persisted(message): return True

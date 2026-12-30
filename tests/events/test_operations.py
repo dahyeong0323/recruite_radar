@@ -282,3 +282,138 @@ def test_normalization_aliases_and_foreign_geneva(settings):
     assert result.facts.organizers==['Korea Exchange'] and result.facts.participating_organizations==['Samsung Securities']
     assert result.facts.city=='Zurich' and result.facts.country=='CH'
     assert facts_from_text('Korea forum','Networking','https://example.com',place='Geneva, USA').country=='US'
+
+
+@pytest.mark.parametrize('boundary', ['queue', 'state', 'push', 'unlink'])
+def test_stage_replay_only_counts_once(settings, monkeypatch, boundary):
+    from app.events.service import write_json
+    from app.events.health import read_json
+    from pathlib import Path
+
+    service = EventService(replace(settings, event_coverage_enabled=True))
+    queue = service.repository.system / 'discovery_queue.json'
+    write_json(queue, {'signals': {'one': {'attempts': 1, 'discovered_at': STAMP.isoformat()}}})
+    path = service.spool / 'retry.json'
+    write_json(path, {'as_of': STAMP.isoformat(), 'runs': [
+        {'source': 'search', 'items': [], 'queue_key': 'one', 'outcome': 'unparsed', 'errors': []}]})
+    with monkeypatch.context() as patch:
+        if boundary in ('queue', 'state'):
+            def interrupt(target, data):
+                write_json(target, data)
+                if target.name == ('state.json' if boundary == 'state' else queue.name):
+                    raise SystemExit
+            patch.setattr('app.events.service.write_json', interrupt)
+        elif boundary == 'push':
+            service.persist = AsyncMock(return_value=False)
+        else:
+            unlink = Path.unlink
+            def interrupt(target, *args, **kwargs):
+                if target == path:
+                    raise SystemExit
+                return unlink(target, *args, **kwargs)
+            patch.setattr(Path, 'unlink', interrupt)
+        if boundary == 'push':
+            assert asyncio.run(service.apply_staged())['errors']
+        else:
+            with pytest.raises(SystemExit):
+                asyncio.run(service.apply_staged())
+    assert path.exists()
+    assert not asyncio.run(EventService(service.settings).apply_staged())['errors']
+    assert read_json(queue, {})['signals']['one']['attempts'] == 2
+    assert not path.exists()
+
+
+def test_stage_isolation(settings, monkeypatch):
+    from app.events.service import write_json
+    from app.events.health import read_json
+
+    service = EventService(settings)
+    for i, source in enumerate(('first', 'broken', 'last')):
+        write_json(service.spool / f'{i}.json', {'as_of': (STAMP + timedelta(hours=i)).isoformat(),
+            'runs': [{'source': source, 'items': [], 'outcome': 'success', 'errors': []}]})
+    bad = service.spool / 'bad.json'
+    bad.write_bytes(b'{')
+    failure = {'created': 0, 'updated': 0, 'errors': ['broken']}
+    success = {'created': 0, 'updated': 0, 'errors': [], 'ambiguous': []}
+    service.pipeline.ingest = AsyncMock(side_effect=[success, failure, success, failure, failure])
+    for _ in range(3):
+        assert asyncio.run(service.apply_staged())['errors']
+    assert set(read_json(service.repository.system / 'state.json', {})['sources']) == {'first', 'last'}
+    assert service.health()['spool']['quarantined'] == 2
+    assert next((service.spool / 'quarantine').glob('*bad.json')).read_bytes() == b'{'
+    assert not list(service.spool.glob('*.json'))
+
+
+def test_blocked_and_retry_replay():
+    from app.events.discovery import normalize_blocked
+    queue = {}
+    signal = {'url': 'https://example.com/one', 'title': 'Event', 'reason': 'detail_retry'}
+    queue_signals(queue, [signal], 'search', STAMP)
+    row = next(iter(queue.values()))
+    row.update(outcome='blocked', attempts=1, assessment_reason='robots')
+    normalize_blocked(queue)
+    queue_signals(queue, [dict(signal, snippet='new')], 'search', STAMP + timedelta(hours=8))
+    row = next(iter(queue.values()))
+    assert (row['state'], row['outcome'], row['assessment_reason']) == ('blocked', 'blocked', 'robots')
+    row.update(state='stale', outcome='unparsed', attempts=3)
+    queue_signals(queue, [dict(signal, snippet='new')], 'search', STAMP + timedelta(hours=9))
+    assert next(iter(queue.values()))['state'] == 'stale'
+
+
+def test_blocked_detail_preserves_remaining_links():
+    from app.events.collectors.http import AccessBlocked
+    cfg = EventSourceConfig(id='list', url='https://example.com/list', adapter='html', list_selector='a.event')
+    http = AsyncMock()
+    http.get.side_effect = [httpx.Response(200, text='<a class="event" href="/one">One</a><a class="event" href="/two">Two</a>'),
+                            AccessBlocked('robots')]
+    batch = asyncio.run(OfficialCollector(cfg, http).collect(STAMP))
+    assert batch.outcome == 'blocked'
+    assert [s.get('state', 'pending') for s in batch.signals] == ['blocked', 'pending']
+    assert http.get.await_count == 2
+
+
+def test_future_canonical_schema_does_not_consume_stage(settings):
+    from .test_events import item
+    service = EventService(settings)
+    note = service.repository.root / "Events" / "future.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("---\nschema_version: 999\n---\n", encoding="utf-8")
+    path = service.spool / "stage.json"
+    write_json(path, {"as_of": STAMP.isoformat(), "runs": [
+        {"source": "official", "outcome": "success", "items": [item().model_dump(mode="json")], "errors": []}]})
+    for _ in range(3):
+        assert asyncio.run(service.apply_staged())["errors"]
+    assert path.exists() and not service.repository.load()
+    assert note.read_text(encoding="utf-8").startswith("---\nschema_version: 999")
+
+
+def test_invalid_run_preserves_valid_siblings(settings):
+    from app.events.health import read_json
+    service = EventService(settings)
+    stage = service.spool / "batch.json"
+    runs = [{"source": name, "outcome": "failed", "items": [], "errors": []} for name in ("first", "last")]
+    runs.insert(1, {"source": "broken", "items": [{}]})
+    write_json(stage, {"as_of": STAMP.isoformat(), "runs": runs})
+    for _ in range(3):
+        assert asyncio.run(service.apply_staged())["errors"]
+    rows = read_json(service.repository.system / "state.json", {})["sources"]
+    assert {key: row["consecutive_failures"] for key, row in rows.items()} == {"first": 1, "last": 1}
+    assert not stage.exists() and service.health()["spool"]["quarantined"] == 1
+
+
+def test_mixed_queue_replay_keeps_terminal_states():
+    from app.events.discovery import normalize_blocked
+    queue = {}
+    for i in range(1451):
+        signal = {"url": f"https://example.com/{i}", "title": "Event", "reason": "detail_retry"}
+        queue_signals(queue, [signal], "official", STAMP)
+    for i, row in enumerate(queue.values()):
+        row.update(state=("resolved", "blocked", "pending", "stale")[i % 4], attempts=2)
+        if i % 4 == 1:
+            row.update(outcome="blocked", state="pending")
+    normalize_blocked(queue)
+    original = [(row["state"], row["attempts"]) for row in queue.values()]
+    signals = [{k: row[k] for k in ("url", "title", "reason")} for row in queue.values()]
+    for day in range(1, 31):
+        queue_signals(queue, signals, "official", STAMP + timedelta(days=day))
+    assert [(row["state"], row["attempts"]) for row in queue.values()] == original

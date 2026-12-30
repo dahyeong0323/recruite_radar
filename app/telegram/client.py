@@ -27,19 +27,32 @@ class TelegramClient:
             response.raise_for_status()
             data = response.json()
             if not data.get("ok"):
-                raise TelegramError(data.get("description", "Telegram API error"))
+                rejected = httpx.Response(data.get("error_code", 500), request=response.request, json=data)
+                raise httpx.HTTPStatusError("Telegram API error", request=response.request, response=rejected)
             return data
         except Exception as error:
             # The original httpx exception contains the token-bearing request
             # URL. Suppress the exception chain so standard traceback logging
             # cannot re-expose it after sanitizing the outer message.
-            raise TelegramError(safe_exception(f"Telegram {method}", error, (self.token,))) from None
+            from app.telegram.outbox import failure_receipt
+            from app.utils.clock import now
+            safe = TelegramError(safe_exception(f"Telegram {method}", error, (self.token,)))
+            receipt = failure_receipt(error, 1, now())
+            safe.delivery_state = receipt["state"]
+            if "next_retry_at" in receipt:
+                from datetime import datetime
+                safe.retry_after = int((datetime.fromisoformat(receipt["next_retry_at"]) - now()).total_seconds()) + 1
+            raise safe from None
 
     async def send_message(self, chat_id: str, text: str, *, reply_markup: dict | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": False}
         if reply_markup:
             payload["reply_markup"] = reply_markup
-        return await self._call("sendMessage", payload)
+        data = await self._call("sendMessage", payload)
+        message_id = data.get("result", {}).get("message_id")
+        if type(message_id) is not int or message_id <= 0:
+            raise TelegramError("Telegram receipt missing")
+        return data
 
     async def answer_callback(self, callback_id: str, text: str) -> dict[str, Any]:
         return await self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})

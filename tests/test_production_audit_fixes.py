@@ -167,7 +167,10 @@ def test_saramin_incomplete_page_set_persists_continuation(settings):
     asyncio.run(run())
 
 
-def test_failed_alert_is_retried_without_source_item(settings, monkeypatch):
+def test_connect_failure_is_retried_without_source_item(settings, monkeypatch):
+    import httpx
+    clock = datetime.now(timezone.utc)
+    monkeypatch.setattr(service_module, "now", lambda: clock)
     candidate = item()
     asyncio.run(RadarService(settings).pipeline.ingest([candidate]))
     path = next((settings.radar_root / "Jobs").rglob("*.md"))
@@ -183,8 +186,9 @@ def test_failed_alert_is_retried_without_source_item(settings, monkeypatch):
         def __init__(self, token): pass
         async def send_message(self, *args, **kwargs):
             if self.fail:
-                raise RuntimeError("failed")
+                raise httpx.ConnectTimeout("connection not established")
             self.__class__.sent += 1
+            return {"ok": True, "result": {"message_id": 1}}
         async def close(self): pass
 
     monkeypatch.setattr(service_module, "TelegramClient", Telegram)
@@ -195,6 +199,8 @@ def test_failed_alert_is_retried_without_source_item(settings, monkeypatch):
         with pytest.raises(RuntimeError):
             await service._send_immediate_alerts([candidate])
         Telegram.fail = False
+        assert await service._send_immediate_alerts([]) == 0
+        monkeypatch.setattr(service_module, "now", lambda: clock + timedelta(minutes=5))
         assert await service._send_immediate_alerts([]) == 1
 
     asyncio.run(run())
@@ -217,7 +223,9 @@ def test_digest_delivers_and_receipts_every_job_past_old_cap(settings, monkeypat
     class Telegram:
         messages = []
         def __init__(self, token): pass
-        async def send_message(self, chat_id, text, reply_markup=None): self.__class__.messages.append(text)
+        async def send_message(self, chat_id, text, reply_markup=None):
+            self.__class__.messages.append(text)
+            return {"ok": True, "result": {"message_id": len(self.messages)}}
         async def close(self): pass
 
     monkeypatch.setattr(service_module, "TelegramClient", Telegram)
@@ -242,7 +250,9 @@ def test_deadline_reminder_receipt_prevents_repeat(settings, monkeypatch):
     class Telegram:
         messages = []
         def __init__(self, token): pass
-        async def send_message(self, chat_id, text, reply_markup=None): self.__class__.messages.append(text)
+        async def send_message(self, chat_id, text, reply_markup=None):
+            self.__class__.messages.append(text)
+            return {"ok": True, "result": {"message_id": len(self.messages)}}
         async def close(self): pass
 
     monkeypatch.setattr(service_module, "TelegramClient", Telegram)

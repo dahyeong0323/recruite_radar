@@ -2,6 +2,7 @@
 import json
 from urllib.parse import urlsplit, parse_qs, urlencode, urlunsplit
 from bs4 import BeautifulSoup
+from app.events.collectors.http import AccessBlocked
 from app.events.collectors.parsers import source_item, StructuralDrift
 from app.events.models import EventFacts
 from app.events.normalize import parse_dates, city_name, country_name
@@ -50,16 +51,32 @@ async def collect_ir(collector, stamp, cursor=None, detail_urls=None):
         if not rows:
             if payload['total']>0 and page==1:raise StructuralDrift('Samsung IR missing entries')
             result.outcome='empty' if not result.items else 'success';break
+        collector.pending_links = []
         for row in rows:
-            sid=str(row.get('MENUSEQNO',''))
-            detail=urlunsplit((parsed.scheme,parsed.netloc,'/eng/invest/ir_detail_ajax.do',urlencode({'MenuSeqNo':sid}),''))
-            if result.details>=cfg.max_details:
-                result.signals.append({'url':detail,'title':row.get('NTCTITLE1',''),'source_id':sid,'reason':'detail_budget'});continue
+            sid = str(row.get('MENUSEQNO', ''))
+            if not sid:
+                raise StructuralDrift('Samsung IR ID missing')
+            detail = urlunsplit((parsed.scheme, parsed.netloc, '/eng/invest/ir_detail_ajax.do',
+                                 urlencode({'MenuSeqNo': sid}), ''))
+            collector.pending_links.append({'url': detail, 'title': row.get('NTCTITLE1', ''),
+                                            'source_id': sid, 'reason': 'detail_retry'})
+        for link in collector.pending_links:
+            detail = link['url']
+            if result.details >= cfg.max_details:
+                result.signals.append({**link, 'reason': 'detail_budget'})
+                collector.finished_links.add(detail)
+                continue
             try:
-                result.items.extend(ir_items((await collector.http.get(detail)).json(),cfg,detail,stamp));result.details+=1
+                result.items.extend(ir_items((await collector.http.get(detail)).json(), cfg, detail, stamp))
+                result.details += 1
+            except AccessBlocked as error:
+                collector.defer_links(detail, str(error))
+                raise
             except Exception as error:
-                result.outcome='partial';result.errors.append(type(error).__name__)
-                result.signals.append({'url':detail,'title':row.get('NTCTITLE1',''),'source_id':sid,'reason':'detail_retry'})
+                result.outcome = 'partial'
+                result.errors.append(type(error).__name__)
+                result.signals.append(link)
+            collector.finished_links.add(detail)
         if page>=int(payload.get('maxPage',page)):result.cursor=None;break
         page+=1;query['currentPage']=page
         result.cursor=urlunsplit((parsed.scheme,parsed.netloc,parsed.path,urlencode(query),''))

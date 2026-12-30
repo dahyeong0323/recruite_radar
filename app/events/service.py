@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import json
+import hashlib
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -8,7 +9,7 @@ from app.events.config import sources, EventSourceConfig, validate_rules
 from app.events.collectors.http import EventHttp
 from app.events.collectors.official import OfficialCollector
 from app.events.collectors.parsers import html_detail
-from app.events.discovery import queue_signals, search_signals
+from app.events.discovery import queue_signals, search_signals, normalize_blocked
 from app.events.health import read_json, event_health, record_log, write_health
 from app.events.lifecycle import apply_lifecycle
 from app.events.merge import material_fingerprint
@@ -16,14 +17,15 @@ from app.events.models import EventSourceItem
 from app.events.notification_policy import notification_eligible
 from app.events.pipeline import EventPipeline
 from app.events.repository import EventRepository
-from app.events.outbox import load_outbox, save_outbox, send_event, classify_delivery_error
+from app.events.outbox import load_outbox, save_outbox, send_event
+from app.telegram.outbox import failure_receipt
 from app.events.telegram import event_message, select_events
 from app.telegram.client import TelegramClient
 from app.utils.clock import now
 from app.vault.frontmatter import atomic_write_text
 from app.vault.operation_lock import operation_lock, OperationInProgress
 from app.vault.repository import GLOBAL_VAULT_LOCK
-from app.vault.git_sync import GitSync
+from app.vault.git_sync import GitSync, git_operation
 
 
 def write_json(path, data):
@@ -38,7 +40,12 @@ class EventService:
         self.configs = sources(settings)
         validate_rules(settings)
         # Production spool lives on the persistent volume, outside the Git checkout.
-        self.spool = (settings.project_root / '.runtime' / 'event-spool') if settings.dry_run else settings.vault_root.parent / 'event-spool'
+        self.spool = (settings.project_root / '.runtime' / 'event-spool') if settings.dry_run else (
+            settings.event_spool_path or settings.vault_root.parent / 'event-spool')
+        if not settings.dry_run and settings.event_spool_path and (
+                not self.spool.is_absolute() or self.spool.resolve().is_relative_to(settings.vault_root.resolve())):
+            raise ValueError('EVENT_SPOOL_PATH must be absolute and outside the Vault checkout')
+        self._health_snapshot = None
         self._network_lock = asyncio.Lock()
 
     def clock(self): return now('Europe/Zurich')
@@ -60,20 +67,24 @@ class EventService:
             result = await self.git_operation(self.git().sync_remote)
         if not result.pushed: raise RuntimeError('Event Vault sync failed')
 
-    def health(self):
+    def health(self, *, cached=False):
         try:
-            return event_health(self.repository, self.configs, self.clock())
+            stamp = self.clock()
+            if cached and self._health_snapshot and stamp - self._health_snapshot[0] < timedelta(seconds=60):
+                return self._health_snapshot[1]
+            data = event_health(self.repository, self.configs, stamp)
+            files = list(self.spool.glob('*.json'))
+            oldest = max((self.clock().timestamp() - p.stat().st_mtime for p in files), default=0)
+            data['spool'] = {'pending': len(files), 'oldest_seconds': max(0, int(oldest)),
+                             'quarantined': len(list((self.spool / 'quarantine').glob('*.json')))}
+            if data['status'] == 'HEALTHY' and (oldest > 3600 or data['spool']['quarantined']):
+                data['status'] = 'DEGRADED'
+            self._health_snapshot = (stamp, data)
+            return data
         except Exception as error:
             return {'status': 'FAILED', 'reason': 'invalid Event operational state: ' + type(error).__name__}
 
-    async def git_operation(self, function, *args):
-        work = asyncio.create_task(asyncio.to_thread(function, *args))
-        try:
-            return await asyncio.shield(work)
-        except asyncio.CancelledError:
-            # Keep both Vault locks until the background Git writer has stopped.
-            await work
-            raise
+    git_operation = staticmethod(git_operation)
 
     async def collect_bounded(self, cfg, http, as_of, **kwargs):
         collector = OfficialCollector(cfg, http)
@@ -84,7 +95,7 @@ class EventService:
             batch = collector.result
             batch.outcome = 'partial' if batch.items else 'failed'
             batch.errors.append('source time budget exhausted')
-            batch.signals.extend(link for link in collector.pending_links if link['url'] not in collector.finished_links)
+            collector.defer_links()
             batch.complete = False
             batch.cursor = getattr(collector, 'current_url', cfg.url)
             return batch
@@ -92,7 +103,9 @@ class EventService:
     async def collect_due(self, *, force=False, source=None, suppress_alerts=False):
         if self._network_lock.locked(): return {'deferred': True, 'reason': 'event discovery already running'}
         async with self._network_lock:
-            await self.apply_staged()
+            recovery = await self.apply_staged()
+            if recovery.get('deferred') or 'event Git persistence failed' in recovery.get('errors', []):
+                return recovery
             state = read_json(self.repository.system / 'state.json', {'sources': {}})
             queue = read_json(self.repository.system / 'discovery_queue.json', {'signals': {}})
             as_of, runs = self.clock(), []
@@ -114,15 +127,28 @@ class EventService:
                                      'errors': [type(batch).__name__], 'complete': False})
                         continue
                     # Always scan the head so a long historical backlog cannot hide new events.
-                    if row.get('cursor') and row['cursor'] != cfg.url:
-                        backlog = await self.collect_bounded(cfg, http, as_of, cursor=row['cursor'])
+                    head = {'outcome': batch.outcome, 'complete': batch.complete, 'cursor': batch.cursor}
+                    history = None
+                    if row.get('cursor') and batch.outcome == 'blocked':
+                        batch.cursor = row['cursor']
+                    if row.get('cursor') and row['cursor'] != cfg.url and batch.outcome != 'blocked':
+                        try:
+                            backlog = await self.collect_bounded(cfg, http, as_of, cursor=row['cursor'])
+                        except Exception as error:
+                            from app.events.collectors.official import Collection
+                            backlog = Collection(outcome='failed', complete=False, cursor=row['cursor'],
+                                                 errors=[type(error).__name__])
+                        history = {'outcome': backlog.outcome, 'complete': backlog.complete, 'cursor': backlog.cursor}
                         batch.items.extend(backlog.items); batch.signals.extend(backlog.signals)
                         batch.errors.extend(backlog.errors); batch.pages += backlog.pages; batch.details += backlog.details
-                        batch.cursor = backlog.cursor
-                        if backlog.outcome in {'blocked', 'failed', 'structural_drift'}: batch.outcome = 'partial'
+                        batch.cursor = backlog.cursor or head['cursor']
+                        batch.complete = batch.complete and backlog.complete
+                        severity = ['empty', 'success', 'partial', 'failed', 'structural_drift', 'blocked']
+                        batch.outcome = max(batch.outcome, backlog.outcome, key=severity.index)
                     runs.append({'source': cfg.id, 'items': [i.model_dump(mode='json') for i in batch.items],
                                  'signals': batch.signals, 'outcome': batch.outcome, 'errors': batch.errors,
-                                 'cursor': batch.cursor, 'complete': batch.complete, 'pages': batch.pages, 'details': batch.details})
+                                 'cursor': batch.cursor, 'complete': batch.complete, 'head': head, 'backlog': history,
+                                 'pages': batch.pages, 'details': batch.details})
                 # Queue processing does not depend on the periodic list scan.
                 pending = [(key, signal) for key, signal in queue.get('signals', {}).items()
                            if signal.get('state') == 'pending' and (not source or signal['source'] == source)
@@ -178,94 +204,212 @@ class EventService:
             if runs:
                 write_json(self.spool / (uuid.uuid4().hex + '.json'), {'as_of': as_of.isoformat(), 'runs': runs, 'suppress_alerts': suppress_alerts})
             result = await self.apply_staged()
+            for field in ('errors', 'source_failures'):
+                if recovery.get(field):
+                    result.setdefault(field, []).extend(recovery[field])
             return {**result, 'sources_collected': len(runs)}
+
+    def _stages(self, result):
+        stages = []
+        for path in self.spool.glob('*.json'):
+            try:
+                raw = path.read_bytes()
+                stage = json.loads(raw)
+                stamp = datetime.fromisoformat(stage['as_of'])
+                if stamp.tzinfo is None or not isinstance(stage['runs'], list):
+                    raise ValueError('invalid stage')
+                if not isinstance(stage.get('suppress_alerts', False), bool):
+                    raise ValueError('invalid suppression flag')
+                runs = stage['runs']
+                stage_id = path.stem + ':' + hashlib.sha256(raw).hexdigest()
+                stages.append((stamp, path, stage_id, runs, stage.get('suppress_alerts', False)))
+            except (ValueError, KeyError, TypeError, OverflowError) as error:
+                self._quarantine(path)
+                result['errors'].append({'stage': path.name, 'error': type(error).__name__})
+        return sorted(stages)
+
+    @staticmethod
+    def _validate_run(run):
+        if not all(isinstance(run[k], str) for k in ('source', 'outcome')):
+            raise ValueError('invalid source or outcome')
+        if not all(isinstance(run[k], list) for k in ('items', 'errors')) or not isinstance(run.get('signals', []), list):
+            raise ValueError('invalid run')
+        if not all(isinstance(s['url'], str) for s in run.get('signals', [])):
+            raise ValueError('invalid signal')
+        if run.get('operation') == 'search':
+            if not isinstance(run['query_id'], str) or not isinstance(run['query'], str):
+                raise ValueError('invalid search')
+            if run['outcome'] not in ('success', 'empty', 'failed'):
+                raise ValueError('invalid search outcome')
+        return [EventSourceItem.model_validate(i) for i in run['items']]
+
+    def _quarantine(self, path):
+        target = self.spool / 'quarantine' / (uuid.uuid4().hex + '-' + path.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(target)
+
+    async def _apply_run(self, run, items, run_id, stamp, suppress_alerts, state, queue, result):
+        if not run.get('queue_key') and run['outcome'] in {'failed', 'blocked', 'structural_drift'}:
+            result['source_failures'].append({'source': run['source'], 'outcome': run['outcome'], 'errors': run['errors']})
+        metrics = await self.pipeline.ingest(items, suppress_alerts=suppress_alerts, rebuild=False)
+        result['created'] += metrics['created']; result['updated'] += metrics['updated']
+        result['errors'].extend(metrics['errors'])
+        if metrics['errors']:
+            return False
+        if run_id not in queue.get('applied_runs', {}):
+            queue_signals(queue['signals'], run.get('signals', []), run['source'], stamp)
+        if run.get('operation') == 'search':
+            row = state.setdefault('search', {}).setdefault('queries', {}).setdefault(run['query_id'], {})
+            attempts = row.get('failures',0)+1 if run['outcome']=='failed' else 0
+            row.update(query=run['query'], status=run['outcome'], failures=attempts,
+                       last_completed_at=stamp.isoformat(),
+                       next_due_at=(stamp+timedelta(hours=6 if not attempts else 6 if attempts==1 else 24 if attempts==2 else 72)).isoformat())
+            search = state['search']
+            if run['outcome'] != 'failed':
+                row['last_success_at'] = stamp.isoformat()
+                search['last_success_at'] = stamp.isoformat()
+            if run.get('signals'):
+                row['last_nonempty_at'] = search['last_nonempty_at'] = stamp.isoformat()
+            batch = search.get('last_run', {})
+            if batch.get('id') != run.get('search_id') or not batch:
+                batch = search['last_run'] = {'id': run.get('search_id'), 'success': 0, 'empty': 0, 'failed': 0}
+            batch[run['outcome']] += 1
+            if run.get('rate_limited_until'):
+                search.setdefault('provider_limits', {})[run['provider']] = run['rate_limited_until']
+            if run.get('provider'):
+                providers = search.setdefault('provider_attempts', {})
+                providers[run['provider']] = providers.get(run['provider'], 0) + 1
+            state['search_status'] = ('partial' if batch['failed'] and (batch['success'] or batch['empty'])
+                                      else 'failed' if batch['failed'] else 'success' if batch['success'] else 'empty')
+            record_log(self.repository, {'operation':'search','query_id':run['query_id'],
+                'signals':len(run.get('signals',[])),'outcome':run['outcome'],'run_id':run_id},stamp)
+            return True
+        if run.get('queue_key'):
+            if run_id in queue.get('applied_runs', {}): return True
+            signal = queue['signals'][run['queue_key']]
+            if signal.get('state') == 'blocked' and run['outcome'] != 'blocked':
+                return True
+            signal['attempts'] += 1
+            signal['outcome'] = run['outcome']
+            signal['last_attempt_at'] = stamp.isoformat()
+            signal['last_errors'] = run['errors']
+            if run['outcome'] == 'success':
+                signal.pop('assessment_reason', None)
+            signal['state'] = 'resolved' if run['outcome'] == 'success' else 'rejected' if run['outcome'] == 'rejected' else 'pending'
+            signal['next_retry_at'] = (stamp + timedelta(hours=min(168, 2 ** min(8, signal['attempts'])))).isoformat()
+            if run['outcome'] == 'blocked' or self.settings.event_coverage_enabled and run['outcome'] != 'success':
+                signal['outcome'] = run['outcome']
+                signal['assessment_reason'] = ', '.join(run['errors']) or 'No supported event claim; awaiting alternative evidence'
+                age = stamp - datetime.fromisoformat(signal['discovered_at'])
+                signal['state'] = ('blocked' if run['outcome'] == 'blocked' else
+                    'stale' if age > timedelta(days=90) or signal['attempts'] >= 3 else 'pending')
+                signal['next_retry_at'] = (stamp+timedelta(hours=6 if signal['attempts']==1 else 24 if signal['attempts']==2 else 72)).isoformat()
+            return True
+        cfg = next((c for c in self.configs if c.id == run['source']), None)
+        if run.get('operation') == 'refresh':
+            if run.get('refresh_key'):
+                refresh = state.setdefault('refresh_items', {}).setdefault(run['refresh_key'], {})
+                failures = 0 if run['outcome'] == 'success' else refresh.get('failures', 0) + 1
+                refresh.update(last_checked_at=stamp.isoformat(), failures=failures, outcome=run['outcome'],
+                               next_retry_at=(stamp + timedelta(hours=min(72, 2 ** min(failures, 7)))).isoformat())
+                if not failures:
+                    refresh['last_success_at'] = stamp.isoformat()
+            state.setdefault('refresh', {})[run['source']] = {
+                'last_checked_at': stamp.isoformat(), 'outcome': run['outcome'],
+                'errors': run['errors'], 'details': run.get('details', 0)}
+            record_log(self.repository, {**run, 'items': len(run['items']), 'metrics': metrics, 'run_id': run_id}, stamp, self.settings.secrets)
+            return True
+        row = state.setdefault('sources', {}).setdefault(run['source'], {})
+        if row.get('last_checked_at') and datetime.fromisoformat(row['last_checked_at']) > stamp:
+            return True
+        row.update(outcome=run['outcome'], last_checked_at=stamp.isoformat(), errors=run['errors'],
+                   pages=run.get('pages', 0), details=run.get('details', 0))
+        if 'head' in run:
+            row.update(head=run['head'], backlog=run.get('backlog'), complete=run['complete'])
+            row['cursor'] = run['cursor']
+            if run['head']['outcome'] in {'success', 'empty'}:
+                row['last_head_success_at'] = stamp.isoformat()
+        if run['outcome'] in {'success', 'empty', 'partial'}:
+            row['consecutive_failures'] = 0
+            if run['outcome'] != 'partial' and run.get('complete', True):
+                row['last_success_at'] = stamp.isoformat()
+            row['cursor'] = run.get('cursor')
+            row['next_due_at'] = (stamp + timedelta(hours=cfg.interval_hours if cfg else 24)).isoformat()
+        else:
+            row['consecutive_failures'] = row.get('consecutive_failures', 0) + 1
+            row['next_due_at'] = (stamp + timedelta(hours=1)).isoformat()
+        if metrics['ambiguous']:
+            state.setdefault('dedupe_review', []).extend(metrics['ambiguous'])
+        record_log(self.repository, {**run, 'items': len(run['items']), 'metrics': metrics, 'run_id': run_id}, stamp, self.settings.secrets)
+        return True
 
     async def apply_staged(self):
         try:
             async with operation_lock(self.settings.vault_root, timeout=120):
                 await self.sync()
-                files = sorted(self.spool.glob('*.json'), key=lambda p: datetime.fromisoformat(read_json(p, {})['as_of']))[:1]
                 result = {'created': 0, 'updated': 0, 'errors': [], 'source_failures': []}
+                stages = self._stages(result)
+                state_path = self.repository.system / 'state.json'
+                queue_path = self.repository.system / 'discovery_queue.json'
+                state = read_json(state_path, {'sources': {}})
+                queue = read_json(queue_path, {'signals': {}})
+                normalize_blocked(queue['signals'])
+                active = {stage_id for _, _, stage_id, _, _ in stages}
+                for data in (state, queue):
+                    data['applied_runs'] = {k: v for k, v in data.get('applied_runs', {}).items()
+                                            if k.rsplit(':', 1)[0] in active}
+                failures = state.setdefault('stage_failures', {})
+                for key in list(failures):
+                    if key not in active:
+                        del failures[key]
                 consumed = []
-                state = read_json(self.repository.system / 'state.json', {'sources': {}})
-                queue = read_json(self.repository.system / 'discovery_queue.json', {'signals': {}})
-                for path in files:
-                    await asyncio.sleep(0)
-                    stage = read_json(path, {})
-                    stamp = datetime.fromisoformat(stage['as_of'])
-                    for run in stage['runs']:
+                for stamp, path, stage_id, runs, suppress in stages:
+                    failed = canonical_error = False
+                    for index, run in enumerate(runs):
+                        run_id = f'{stage_id}:{index}'
+                        if run_id in state['applied_runs']:
+                            continue
                         await asyncio.sleep(0)
-                        if not run.get('queue_key') and run['outcome'] in {'failed', 'blocked', 'structural_drift'}:
-                            result['source_failures'].append({'source': run['source'], 'outcome': run['outcome'], 'errors': run['errors']})
-                        metrics = await self.pipeline.ingest([EventSourceItem.model_validate(i) for i in run['items']], suppress_alerts=stage.get('suppress_alerts', False), rebuild=False)
-                        result['created'] += metrics['created']; result['updated'] += metrics['updated']
-                        result['errors'].extend(metrics['errors'])
-                        if metrics['errors']: continue
-                        queue_signals(queue['signals'], run.get('signals', []), run['source'], stamp)
-                        if run.get('operation') == 'search':
-                            row = state.setdefault('search', {}).setdefault('queries', {}).setdefault(run['query_id'], {})
-                            attempts = row.get('failures',0)+1 if run['outcome']=='failed' else 0
-                            row.update(query=run['query'], status=run['outcome'], failures=attempts,
-                                       last_completed_at=stamp.isoformat(),
-                                       next_due_at=(stamp+timedelta(hours=6 if not attempts else 6 if attempts==1 else 24 if attempts==2 else 72)).isoformat())
-                            state['search_status'] = 'partial' if run['outcome']=='failed' else 'success'
-                            record_log(self.repository, {'operation':'search','query_id':run['query_id'],
-                                'signals':len(run.get('signals',[])),'outcome':run['outcome'],'run_id':path.stem},stamp)
+                        try:
+                            items = self._validate_run(run)
+                            ok = await self._apply_run(run, items, run_id, stamp, suppress, state, queue, result)
+                        except (ValueError, KeyError, TypeError, OverflowError, RuntimeError) as error:
+                            result['errors'].append({'stage': path.name, 'error': type(error).__name__})
+                            ok = False
+                        if not ok:
+                            canonical_error |= bool(getattr(self.pipeline.repository, 'errors', []))
+                            failed = True
                             continue
-                        if run.get('queue_key'):
-                            signal = queue['signals'][run['queue_key']]
-                            signal['attempts'] += 1
-                            signal['state'] = 'resolved' if run['outcome'] == 'success' else 'rejected' if run['outcome'] == 'rejected' else 'pending'
-                            signal['next_retry_at'] = (stamp + timedelta(hours=min(168, 2 ** signal['attempts']))).isoformat()
-                            if self.settings.event_coverage_enabled and run['outcome'] != 'success':
-                                signal['outcome'] = run['outcome']
-                                signal['assessment_reason'] = ', '.join(run['errors']) or 'No supported event claim; awaiting alternative evidence'
-                                age = stamp - datetime.fromisoformat(signal['discovered_at'])
-                                signal['state'] = ('blocked' if run['outcome'] == 'blocked' else
-                                    'stale' if age > timedelta(days=90) or signal['attempts'] >= 3 else 'pending')
-                                signal['next_retry_at'] = (stamp+timedelta(hours=6 if signal['attempts']==1 else 24 if signal['attempts']==2 else 72)).isoformat()
-                            continue
-                        cfg = next((c for c in self.configs if c.id == run['source']), None)
-                        if run.get('operation') == 'refresh':
-                            state.setdefault('refresh', {})[run['source']] = {
-                                'last_checked_at': stamp.isoformat(), 'outcome': run['outcome'],
-                                'errors': run['errors'], 'details': run.get('details', 0)}
-                            record_log(self.repository, {**run, 'items': len(run['items']), 'metrics': metrics, 'run_id': path.stem}, stamp, self.settings.secrets)
-                            continue
-                        row = state.setdefault('sources', {}).setdefault(run['source'], {})
-                        if row.get('last_checked_at') and datetime.fromisoformat(row['last_checked_at']) > stamp:
-                            continue
-                        row.update(outcome=run['outcome'], last_checked_at=stamp.isoformat(), errors=run['errors'],
-                                   pages=run.get('pages', 0), details=run.get('details', 0))
-                        if run['outcome'] in {'success', 'empty', 'partial'}:
-                            row['consecutive_failures'] = 0
-                            row['last_success_at'] = stamp.isoformat()
-                            row['cursor'] = run.get('cursor')
-                            row['next_due_at'] = (stamp + timedelta(hours=cfg.interval_hours if cfg else 24)).isoformat()
-                        else:
-                            row['consecutive_failures'] = row.get('consecutive_failures', 0) + 1
-                            row['next_due_at'] = (stamp + timedelta(hours=1)).isoformat()
-                        if metrics['ambiguous']:
-                            state.setdefault('dedupe_review', []).extend(metrics['ambiguous'])
-                        record_log(self.repository, {**run, 'items': len(run['items']), 'metrics': metrics, 'run_id': path.stem}, stamp, self.settings.secrets)
+                        # The queue and its receipt share a single atomic write. A restart
+                        # between queue and state can then replay only the state transition.
+                        if run.get('queue_key') or run.get('signals'):
+                            queue['applied_runs'][run_id] = stamp.isoformat()
+                            write_json(queue_path, queue)
+                        state['applied_runs'][run_id] = stamp.isoformat()
+                        write_json(state_path, state)
+                    if failed:
+                        failures[stage_id] = failures.get(stage_id, 0) + 1
+                        if failures[stage_id] >= 3 and not canonical_error:
+                            self._quarantine(path)
+                        continue
+                    failures.pop(stage_id, None)
                     consumed.append(path)
-                if files:
+                if any(run.get('items') for _, _, _, runs, _ in stages for run in runs if isinstance(run, dict)):
                     async with GLOBAL_VAULT_LOCK:
                         await asyncio.to_thread(self.repository.rebuild)
-                write_json(self.repository.system / 'state.json', state)
-                write_json(self.repository.system / 'discovery_queue.json', queue)
+                write_json(queue_path, queue)
+                state.pop('git_failed', None)
+                write_json(state_path, state)
                 write_health(self.repository, self.health())
                 if not await self.persist('radar: persist Event batches and discovery progress'):
+                    self._health_snapshot = None
                     state['git_failed'] = True
-                    write_json(self.repository.system / 'state.json', state)
+                    write_json(state_path, state)
                     result['errors'].append('event Git persistence failed')
                     return result
-                if state.pop('git_failed', False):
-                    write_json(self.repository.system / 'state.json', state)
-                    if not await self.persist('radar: recover Event Git health'):
-                        result['errors'].append('event Git health persistence failed')
-                if not result['errors']:
-                    for path in consumed: path.unlink(missing_ok=True)
+                for path in consumed:
+                    path.unlink(missing_ok=True)
+                self._health_snapshot = None
                 return result
         except OperationInProgress:
             return {'deferred': True, 'reason': 'Vault busy; staged Event batch retained'}
@@ -317,10 +461,17 @@ class EventService:
     async def refresh_events(self):
         as_of = self.clock()
         selected = []
+        state = read_json(self.repository.system / 'state.json', {})
+        refresh = state.get('refresh_items', {})
+        priorities = {}
         for event in self.repository.load():
             f = event.facts
             if event.merged_into or f.event_status in {'completed', 'cancelled'}: continue
             urgent = bool(f.start_date and 0 <= (f.start_date - as_of.date()).days <= 14 or f.registration_deadline and 0 <= (f.registration_deadline-as_of).days <= 7)
+            for observation in event.observations:
+                key = (observation.source, observation.source_id)
+                record = refresh.get(':'.join(key), {})
+                priorities[key] = (not urgent, record.get('last_checked_at', ''), observation.discovered_at)
             if (not self.settings.event_coverage_enabled or event.assessment_status not in {'watching','stale'}) and event.last_verified_at and as_of-event.last_verified_at < timedelta(hours=6 if urgent else 24): continue
             if self.settings.event_coverage_enabled and event.assessment_status in {'watching','stale'}:
                 if event.assessment_status == 'stale' and event.user_status not in {'interested','registered'}: continue
@@ -329,6 +480,9 @@ class EventService:
             else:
                 selected.extend(o for o in event.observations if o.trust >= 3)
         selected = list({(o.source, o.source_id): o for o in selected}.values())
+        selected.sort(key=lambda o: priorities[o.source, o.source_id])
+        selected = [o for o in selected if not refresh.get(o.source + ':' + o.source_id, {}).get('next_retry_at')
+                    or datetime.fromisoformat(refresh[o.source + ':' + o.source_id]['next_retry_at']) <= as_of]
         runs, http = [], EventHttp(self.settings)
         try:
             for o in selected[:20]:
@@ -342,7 +496,7 @@ class EventService:
                 else: batch = await self.collect_bounded(cfg, http, as_of, detail_urls=[o.source_url])
                 runs.append({'source': cfg.id, 'items': [i.model_dump(mode='json') for i in batch.items],
                              'signals': batch.signals, 'outcome': batch.outcome, 'errors': batch.errors,
-                             'operation': 'refresh', 'details': batch.details})
+                             'operation': 'refresh', 'refresh_key': o.source + ':' + o.source_id, 'details': batch.details})
         finally: await http.close()
         if runs: write_json(self.spool / (uuid.uuid4().hex + '.json'), {'as_of': as_of.isoformat(), 'runs': runs})
         return await self.apply_staged()
@@ -397,21 +551,20 @@ class EventService:
                     if intent['fingerprint'] != event.material_fingerprint: continue
                     if row.get('next_retry_at') and datetime.fromisoformat(row['next_retry_at']) > self.clock(): continue
                     text, markup = event_message(event, intent['kind'])
-                    data['deliveries'][key] = {'state': 'sending', 'updated_at': self.clock().isoformat(), 'fingerprint': intent['fingerprint']}
+                    attempts = row.get('attempts', 0) + 1
+                    data['deliveries'][key] = {'attempts': attempts, 'state': 'sending', 'updated_at': self.clock().isoformat(), 'fingerprint': intent['fingerprint']}
                     save_outbox(path, data)
                     if not await self.persist('radar: reserve Event Telegram delivery'):
+                        data['deliveries'][key].update(state='reservation_failed', attempts=attempts - 1)
+                        save_outbox(path, data)
                         return {'sent': sent, 'error': 'reservation push failed'}
                     try:
                         message_id = await send_event(client, self.settings.telegram_chat_id, text, markup)
                         data['deliveries'][key].update(state='delivered', message_id=message_id)
                         sent += 1
                     except Exception as error:
-                        wait = 300
-                        if hasattr(error, 'response'):
-                            retry_after = error.response.headers.get('Retry-After', '')
-                            if retry_after.isdigit(): wait = max(wait, min(int(retry_after), 3600))
-                        data['deliveries'][key].update(state=classify_delivery_error(error), error=type(error).__name__,
-                                                      next_retry_at=(self.clock()+timedelta(seconds=wait)).isoformat())
+                        data['deliveries'][key].update(failure_receipt(error, attempts, self.clock()),
+                                                       error=type(error).__name__)
                     save_outbox(path, data)
                     if not await self.persist('radar: persist Event Telegram receipt'): return {'sent': sent, 'error': 'receipt push failed'}
             write_health(self.repository, self.health())
@@ -482,7 +635,15 @@ class EventService:
 
     async def handle_command(self, client, chat_id, command):
         if command == '/events_status':
-            return await client.send_message(chat_id, json.dumps(self.health(), ensure_ascii=False, indent=2)[:4000])
+            data = self.health(cached=True)
+            coverage = data.get('coverage', {})
+            summary = {k: v for k, v in data.items() if k not in ('sources', 'coverage')}
+            summary['coverage'] = {k: len(v) if isinstance(v, list) else v for k, v in coverage.items()}
+            await client.send_message(chat_id, json.dumps(summary, ensure_ascii=False, indent=2))
+            details = json.dumps({'sources': data.get('sources', []), 'coverage': coverage}, ensure_ascii=False, indent=2)
+            for start in range(0, len(details), 3500):
+                await client.send_message(chat_id, details[start:start + 3500])
+            return
         rows = sorted(select_events(command, self.repository.load()), key=lambda e: (str(e.facts.start_date or '9999'), -e.evaluation.overall_score))[:8]
         if not rows: await client.send_message(chat_id, '🇨🇭 [EVENT] 해당 행사가 없습니다.')
         for event in rows:
@@ -495,39 +656,41 @@ class EventService:
             return {'skipped': True}
         state = read_json(self.repository.system / 'state.json', {'sources': {}})
         stamp = self.clock()
-        for row in state.get('search', {}).get('queries', {}).values():
-            reserved = row.get('last_reserved_at')
-            if reserved:
+        ledger = state.get('search', {})
+        from app.events.coverage_discovery import search_slot
+        if ledger.get('slot') == search_slot(stamp):
+            return {'skipped': True, 'reason': 'slot already reserved'}
+        # Older ledgers lack the slot identifier. Respect completed reservations
+        # while allowing failed queries to yield to other due work.
+        if 'slot' not in ledger:
+            for row in ledger.get('queries', {}).values():
+                if row.get('status') == 'failed' or not row.get('last_reserved_at'):
+                    continue
                 try:
-                    if stamp - datetime.fromisoformat(reserved) < timedelta(hours=6):
+                    if stamp - datetime.fromisoformat(row['last_reserved_at']) < timedelta(hours=6):
                         return {'skipped': True, 'reason': 'recent search reservation'}
                 except (ValueError, TypeError):
                     continue
         return await self.discover_search()
 
     async def catch_up(self):
-        """Restart recovery: persisted source due times and idempotent notification keys."""
-        try:
-            while any(self.spool.glob('*.json')):
-                result = await self.apply_staged()
-                if result.get('errors') or result.get('deferred'):
-                    break
-                await asyncio.sleep(1)
-            for attempt in range(12):
-                result = await self.collect_due()
-                if not result.get('deferred'):
-                    break
-                await asyncio.sleep(5)
-            await self.catch_up_search()
-            await self.advance_lifecycle()
-            await self.send_reminders()
-            if self.clock().hour >= 18 and (self.clock().hour > 18 or self.clock().minute >= 30):
-                await self.send_digest()
-            await self.dispatch_outbox()
-        except Exception as error:
-            from app.utils.security import safe_exception
-            import logging
-            logging.getLogger(__name__).error(safe_exception('Event catch-up', error, self.settings.secrets))
+        """Isolate recovery steps so an unavailable collector cannot block delivery."""
+        import logging
+        from app.utils.security import safe_exception
+        steps = [self.apply_staged, self.collect_due, self.catch_up_search,
+                 self.advance_lifecycle, self.send_reminders]
+        if (self.clock().hour, self.clock().minute) >= (18, 30):
+            steps.append(self.send_digest)
+        steps.append(self.dispatch_outbox)
+        for step in steps:
+            try:
+                for attempt in range(12):
+                    result = await step()
+                    if not isinstance(result, dict) or not result.get('deferred'):
+                        break
+                    await asyncio.sleep(5)
+            except Exception as error:
+                logging.getLogger(__name__).error(safe_exception('Event catch-up', error, self.settings.secrets))
 
     async def repair_records(self, *, apply=True):
         from app.events.repair import repair_records

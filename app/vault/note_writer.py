@@ -11,7 +11,7 @@ from app.pipeline.normalize import normalize_item
 from app.pipeline.classify import validate_source_result
 from app.pipeline.score import apply_scores
 from app.utils.dates import days_until
-from app.utils.clock import today
+from app.utils.clock import today, local_date
 from app.utils.text import clean_text, title_similarity
 from app.vault.frontmatter import atomic_write_text, parse_frontmatter, render_frontmatter
 
@@ -31,14 +31,14 @@ def _iso(value: Any) -> str | None:
 
 
 def _date(value: datetime | None) -> str | None:
-    return value.date().isoformat() if value else None
+    return _date_only(value).isoformat() if value else None
 
 
 def _date_only(value: Any) -> date | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value.date()
+        return local_date(value, "Asia/Seoul") if value.tzinfo else value.date()
     if isinstance(value, date):
         return value
     try:
@@ -121,9 +121,25 @@ def build_metadata(
     application_urls = _unique_urls([*(existing.get("application_urls") or []), *(item.raw_metadata.get("application_urls") or [])])
     attachments = _merge_attachments(existing.get("attachments"), item.attachments)
     location = existing.get("location") if preserve_official and existing.get("location") else item.raw_metadata.get("location") or existing.get("location")
-    deadline_date = _date_only(existing.get("deadline")) if preserve_official and existing.get("deadline") else _date_only(item.deadline) or _date_only(existing.get("deadline"))
+    old_deadline = _date_only(existing.get("deadline"))
+    incoming_deadline = _date_only(item.deadline)
     effective_active = None if preserve_official else item.active
-    status = "closed" if effective_active is False or (deadline_date is not None and deadline_date < today()) else "active" if effective_active is True else existing.get("status", "active")
+    same_source = previous_source_id == item.source_id and not preserve_official
+    new_post = bool(same_source and item.posted_at and existing.get("posted_at")
+                    and _date_only(item.posted_at) > _date_only(existing["posted_at"]))
+    closed = existing.get("status") == "closed" or bool(old_deadline and old_deadline < today())
+    past_deadline = old_deadline and old_deadline < _date_only(now)
+    reopen = same_source and closed and effective_active is not False and (
+        effective_active is True or new_post or incoming_deadline and incoming_deadline >= today())
+    removed = same_source and not incoming_deadline and not item.raw_metadata.get("detail_error") and (
+        item.raw_metadata.get("deadline_removed") or reopen and (new_post or effective_active is True and (past_deadline or not old_deadline)))
+    deadline_date = old_deadline if preserve_official and old_deadline else None if removed else incoming_deadline or old_deadline
+    status = "closed" if effective_active is False or deadline_date and deadline_date < today() else (
+        "active" if effective_active is True or reopen else existing.get("status", "active"))
+    history = list(existing.get("cycle_history") or [])
+    if reopen or removed:
+        history.append({"at": _iso(now), "posted_at": existing.get("posted_at"), "deadline": existing.get("deadline"),
+                        "status": existing.get("status"), "user_status": existing.get("user_status")})
     # A failed LLM may retain an old label only when the source does not contradict it.
     grounded = classification if classification.classification_version else validate_source_result(item, classification)
     contradictory = bool(existing and (
@@ -137,7 +153,7 @@ def build_metadata(
     role_family = existing.get("role_family", "Other") if pending and existing.get("role_family") else classification.role_family if classification.role_family != "Other" else existing.get("role_family", "Other")
     seniority = existing.get("seniority", "Unknown") if pending and existing.get("seniority") else classification.seniority if classification.seniority != "Unknown" else existing.get("seniority", "Unknown")
     front_office = bool(existing.get("front_office")) if pending and existing.get("front_office") is not None else True if cross_source_merge and existing.get("front_office") else classification.front_office
-    student_eligible = existing.get("student_eligible") if pending and existing.get("student_eligible") is not None else classification.student_eligible if classification.student_eligible is not None else existing.get("student_eligible")
+    student_eligible = classification.student_eligible if classification.classification_version and not pending else existing.get("student_eligible") if pending and existing.get("student_eligible") is not None else classification.student_eligible if classification.student_eligible is not None else existing.get("student_eligible")
     conversion_possible = existing.get("conversion_possible") if pending and existing.get("conversion_possible") is not None else classification.conversion_possible if classification.conversion_possible is not None else existing.get("conversion_possible")
     title = normalized.title
     existing_title = clean_text(str(existing.get("title") or ""))
@@ -160,7 +176,7 @@ def build_metadata(
     )
     scored = merged_classification if classification.classification_version or classification.category != "Finance" else apply_scores(
         merged_classification, active=status == "active", location=location,
-        deadline=_date_only(item.deadline) or _date_only(existing.get("deadline")),
+        deadline=deadline_date,
         requirements_present=bool(item.body_text) or bool(existing),
     )
     if not classification.classification_version and classification.category != 'Finance' and scored.job_fit_score is not None:
@@ -168,7 +184,7 @@ def build_metadata(
         scored = apply_job_fit(scored, item.model_copy(update={'active': status == 'active',
             'start_date': item.start_date or existing.get('start_date'),
             'end_date': item.end_date or existing.get('end_date'),
-            'deadline': item.deadline or existing.get('deadline')}), None)
+            'deadline': None if removed else item.deadline or existing.get('deadline')}), None)
     relevance_score = int(existing.get("relevance_score") or 0) if pending and existing else scored.relevance_score
     actionability_score = int(existing.get("actionability_score") or 0) if pending and existing else scored.actionability_score
     priority = existing.get("priority") if pending and existing.get("priority") else scored.priority
@@ -200,7 +216,8 @@ def build_metadata(
         "application_start": existing.get("application_start") if preserve_official and existing.get("application_start") else _date(item.application_start) or existing.get("application_start"),
         "start_date": existing.get("start_date") if preserve_official and existing.get("start_date") else _iso(item.start_date) or existing.get("start_date"),
         "end_date": existing.get("end_date") if preserve_official and existing.get("end_date") else _iso(item.end_date) or existing.get("end_date"),
-        "deadline": existing.get("deadline") if preserve_official and existing.get("deadline") else _date(item.deadline) or existing.get("deadline"),
+        "deadline": _iso(deadline_date),
+        "cycle_history": history,
         "first_seen_at": existing.get("first_seen_at") or _iso(now),
         "last_seen_at": _iso(now),
         "last_checked_at": _iso(now),

@@ -46,4 +46,5 @@ async def run_events(settings, args):
             if action != 'migrate' or args.apply:
                 if not await service.persist('radar: Event CLI ' + action): raise RuntimeError('Event CLI Git persistence failed')
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-    return 1 if isinstance(result, dict) and (result.get('errors') or result.get('source_failures')) else 0
+    from app.scheduler import execution_failed
+    return int(execution_failed(result))

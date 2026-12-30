@@ -45,6 +45,14 @@ except ModuleNotFoundError:  # local fixture tests can run before deployment dep
             self.running = False
 
 
+def execution_failed(result):
+    rows = result if isinstance(result, list) else [result]
+    return any(row.get('error') or row.get('errors') or row.get('source_failures') or row.get('deferred')
+               or row.get('outcome') in {'failed', 'partial', 'blocked', 'structural_drift',
+                                         'quota_exhausted', 'not_configured', 'git_failed', 'rate_limited'}
+               for row in rows if isinstance(row, dict))
+
+
 def configure_scheduler(service, timezone: str = "Asia/Seoul", event_service=None) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=timezone)
     scheduler.add_job(service.collect_all, IntervalTrigger(hours=2, timezone=timezone), id="collect-all", replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=3600, next_run_time=datetime.now(dt_timezone.utc) + timedelta(minutes=3))
@@ -61,15 +69,22 @@ def configure_scheduler(service, timezone: str = "Asia/Seoul", event_service=Non
         scheduler.add_job(event_service.send_digest, CronTrigger(hour=18, minute=30, timezone="Europe/Zurich"), id="event-digest", **options)
         scheduler.add_job(event_service.send_reminders, CronTrigger(hour=9, minute=15, timezone="Europe/Zurich"), id="event-reminders", **options)
     if hasattr(scheduler, "add_listener"):
-        from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MISSED
+        from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR, EVENT_JOB_MISSED, EVENT_JOB_MAX_INSTANCES
+        from apscheduler.triggers.date import DateTrigger
         def report_execution(event):
             result = getattr(event, "retval", None)
             rows = result if isinstance(result, list) else [result] if isinstance(result, dict) else []
-            failures = sum(bool(r.get("error") or r.get("errors") or r.get("source_failures") or r.get("deferred")) for r in rows if isinstance(r, dict))
-            outcome = "failed" if getattr(event, "exception", None) or event.code == EVENT_JOB_MISSED or failures else "completed"
+            missed = event.code in (EVENT_JOB_MISSED, EVENT_JOB_MAX_INSTANCES)
+            outcome = "failed" if getattr(event, "exception", None) or missed or execution_failed(result) else "completed"
+            scheduled = event.scheduled_run_times[-1] if event.code == EVENT_JOB_MAX_INSTANCES else event.scheduled_run_time
+            if (missed or any(r.get("deferred") for r in rows if isinstance(r, dict))) and not event.job_id.endswith("-retry"):
+                job = scheduler.get_job(event.job_id)
+                if job and scheduler.running:
+                    scheduler.add_job(job.func, DateTrigger(run_date=datetime.now(dt_timezone.utc) + timedelta(minutes=2)),
+                                      id=job.id + "-retry", replace_existing=True, misfire_grace_time=3600)
             details = [{"source": r.get("source"), "error_count": len(r.get("errors") or []),
                         "has_error": bool(r.get("error")), "deferred": bool(r.get("deferred")),
                         "source_failures": len(r.get("source_failures") or [])} for r in rows if isinstance(r, dict)]
-            logging.getLogger("radar.scheduler").warning("scheduled_job=%s outcome=%s scheduled_at=%s details=%s exception=%s", event.job_id, outcome, event.scheduled_run_time, details, type(event.exception).__name__ if getattr(event, "exception", None) else None)
-        scheduler.add_listener(report_execution, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED)
+            logging.getLogger("radar.scheduler").warning("scheduled_job=%s outcome=%s scheduled_at=%s details=%s exception=%s", event.job_id, outcome, scheduled, details, type(event.exception).__name__ if getattr(event, "exception", None) else None)
+        scheduler.add_listener(report_execution, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED | EVENT_JOB_MAX_INSTANCES)
     return scheduler

@@ -84,6 +84,7 @@ class Settings:
     event_search_free_remaining: int = 0
     event_coverage_enabled: bool = False
     event_search_free_month: str | None = None
+    event_spool_path: Path | None = None
 
     @property
     def secrets(self) -> tuple[str | None, ...]:
@@ -178,4 +179,5 @@ def load_settings(project_root: Path | None = None) -> Settings:
         event_search_free_remaining=max(0, int(os.getenv("EVENT_SEARCH_FREE_REMAINING", "0"))),
         event_coverage_enabled=_bool_env("EVENT_COVERAGE_ENABLED", False),
         event_search_free_month=os.getenv("EVENT_SEARCH_FREE_MONTH") or None,
+        event_spool_path=Path(os.environ["EVENT_SPOOL_PATH"]) if os.getenv("EVENT_SPOOL_PATH") else None,
     )

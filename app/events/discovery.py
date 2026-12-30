@@ -1,6 +1,6 @@
 from __future__ import annotations
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from app.events.config import config_data
 from app.events.collectors.http import validate_url
 from app.events.normalize import canonical_url
@@ -13,13 +13,35 @@ def queue_signals(queue, signals, source, as_of):
         signal = dict(signal, url=canonical_url(signal['url']))
         key = hashlib.sha256((source + ':' + signal['url'] + ':' + edition).encode()).hexdigest()
         old = queue.get(key, {})
-        queue[key] = {**signal, 'source': source, 'discovered_at': old.get('discovered_at', as_of.isoformat()),
-                      'attempts': old.get('attempts', 0), 'next_retry_at': old.get('next_retry_at', as_of.isoformat()),
-                      'state': old.get('state', 'pending')}
-        if old.get('state') in {'rejected', 'stale'} and old.get('snippet') != signal.get('snippet'):
-            queue[key].update(state='pending', next_retry_at=as_of.isoformat())
-        if signal.get('reason') == 'detail_retry':
-            queue[key].update(state='pending', next_retry_at=as_of.isoformat())
+        observed = as_of.isoformat()
+        if old.get('last_seen_at') and datetime.fromisoformat(old['last_seen_at']) > as_of:
+            continue
+        row = queue[key] = {**old, **signal, 'source': source, 'last_seen_at': observed,
+                            'discovered_at': old.get('discovered_at', observed),
+                            'attempts': old.get('attempts', 0), 'next_retry_at': old.get('next_retry_at', observed),
+                            'state': old.get('state', 'pending')}
+        if signal.get('outcome') == 'blocked' or old.get('outcome') == 'blocked' or old.get('state') == 'blocked':
+            row.update(state='blocked', outcome='blocked')
+            continue
+        if not old or old.get('state') == 'pending':
+            continue
+        changed = any(old.get(k) != row.get(k) for k in ('title', 'snippet', 'source_id'))
+        retry = signal.get('reason') == 'detail_retry' and old.get('reason') != 'detail_retry'
+        if not (changed or retry and old['state'] == 'resolved'):
+            continue
+        if old.get('reopens', 0) >= 3:
+            continue
+        due = datetime.fromisoformat(old.get('next_retry_at', observed))
+        row['previous_attempt'] = {k: old[k] for k in ('outcome', 'last_attempt_at', 'attempts', 'assessment_reason') if k in old}
+        row.update(state='pending', discovered_at=observed, attempts=0,
+                   reopens=old.get('reopens', 0) + 1, next_retry_at=max(as_of, due).isoformat())
+
+
+def normalize_blocked(queue):
+    for row in queue.values():
+        if row.get('state') == 'blocked' or row.get('state') == 'pending' and row.get('outcome') == 'blocked':
+            row.update(state='blocked', outcome='blocked')
+            row.setdefault('assessment_reason', 'Policy review required')
 
 
 async def search_signals(settings, http, state, as_of):

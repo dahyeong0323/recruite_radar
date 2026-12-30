@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import asyncio
 import subprocess
 import base64
 import hashlib
@@ -12,6 +13,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.utils.security import redact
+
+
+async def git_operation(function, *args):
+    """Keep the caller's Vault locks until the Git writer has stopped."""
+    work = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await work
+        raise
 
 
 class VaultCheckoutError(RuntimeError):

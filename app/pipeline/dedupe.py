@@ -173,7 +173,7 @@ def decide(item: SourceItem, entries: list[IndexEntry]) -> DedupeDecision:
             continue
         if gap is not None and gap > 45 and not same_target:
             continue
-        if entry.deadline and item.deadline and not within_days(entry.deadline, item.deadline, 3):
+        if entry.deadline and item.deadline and not within_days(entry.deadline, item.deadline, 3) and not same_target:
             continue
         left = _compare_title(normalized.title, normalized.company)
         right = _compare_title(entry.title, entry.company)
@@ -206,7 +206,7 @@ def semantic_duplicate_judge(item: SourceItem, entry: IndexEntry) -> bool:
         return False
     if _role_conflict(normalized.title, entry.title):
         return False
-    if entry.deadline and item.deadline and not within_days(entry.deadline, item.deadline, 3):
+    if entry.deadline and item.deadline and not within_days(entry.deadline, item.deadline, 3) and not _same_application_target(item, entry):
         return False
     left_tokens = set(re.findall(r"[a-z0-9가-힣]+", clean_text(normalized.title).casefold()))
     right_tokens = set(re.findall(r"[a-z0-9가-힣]+", clean_text(entry.title).casefold()))

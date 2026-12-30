@@ -151,7 +151,7 @@ def test_discovery_detail_fallback_advances_cursor_and_reports_degraded(settings
     result = asyncio.run(service.collect_source("linkareer"))
     row = json.loads(settings.state_path.read_text(encoding="utf-8"))["sources"]["linkareer"]
     assert collector.committed
-    assert row["last_success_at"] and row["consecutive_failures"] == 0
+    assert row["last_success_at"] is None and row["consecutive_failures"] == 1
     assert row["detail_failures"] == 1 and result["errors"]
     assert health_state(settings.state_path, enabled_sources=("linkareer",)) == "DEGRADED"
 
@@ -238,7 +238,7 @@ class FakeTelegram:
         if self.fail:
             raise RuntimeError("delivery failed")
         self.messages.append(text)
-        return {"ok": True}
+        return {"ok": True, "result": {"message_id": 1}}
 
     async def close(self):
         return None
@@ -276,7 +276,7 @@ def test_telegram_success_is_idempotent_after_restart(settings, monkeypatch):
     assert load_state(settings.radar_root / "_System" / "notification_outbox.json")["jobs"][metadata["id"]]["state"] == "delivered"
 
 
-def test_failed_telegram_delivery_remains_retryable(settings, monkeypatch):
+def test_uncertain_telegram_delivery_is_not_retried(settings, monkeypatch):
     item, _, metadata = _make_priority_note(settings, "A")
     prod = replace(settings, dry_run=False, telegram_bot_token="fake-token", telegram_chat_id="1")
     monkeypatch.setattr(service_module, "TelegramClient", FakeTelegram)
@@ -289,10 +289,10 @@ def test_failed_telegram_delivery_remains_retryable(settings, monkeypatch):
         with pytest.raises(RuntimeError):
             await service._send_immediate_alerts([item])
         FakeTelegram.fail = False
-        await service._send_immediate_alerts([item])
+        assert await service._send_immediate_alerts([item]) == 0
 
     asyncio.run(run())
-    assert load_state(settings.radar_root / "_System" / "notification_outbox.json")["jobs"][metadata["id"]]["state"] == "delivered"
+    assert load_state(settings.radar_root / "_System" / "notification_outbox.json")["jobs"][metadata["id"]]["state"] == "delivery_unknown"
 
 
 def test_daily_digest_does_not_repeat_unchanged_b_job(settings, monkeypatch):
@@ -383,7 +383,7 @@ def test_legacy_digest_fingerprint_is_migrated_without_resend(settings, monkeypa
     assert persisted == ["radar: migrate digest delivery fingerprints"]
 
 
-def test_stale_sending_alert_is_retried(settings, monkeypatch):
+def test_stale_sending_alert_is_uncertain(settings, monkeypatch):
     item, _, metadata = _make_priority_note(settings, "A")
     outbox = settings.radar_root / "_System" / "notification_outbox.json"
     stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
@@ -399,16 +399,17 @@ def test_stale_sending_alert_is_retried(settings, monkeypatch):
         service._persist = persist
         return await service._send_immediate_alerts([item])
 
-    assert asyncio.run(run()) == 1
-    assert len(FakeTelegram.messages) == 1
+    assert asyncio.run(run()) == 0
+    assert not FakeTelegram.messages
+    assert load_state(outbox)["jobs"][metadata["id"]]["state"] == "delivery_unknown"
 
 
-def test_fresh_sending_alert_keeps_its_lease():
+def test_sending_alert_remains_reserved():
     current = datetime.now(timezone.utc)
     row = {"state": "sending", "updated_at": (current - timedelta(minutes=9)).isoformat()}
     assert delivery_is_reserved(row, as_of=current) is True
     row["updated_at"] = (current - timedelta(minutes=10, seconds=1)).isoformat()
-    assert delivery_is_reserved(row, as_of=current) is False
+    assert delivery_is_reserved(row, as_of=current) is True
 
 
 def test_secrets_are_redacted_from_health_and_run_log(settings):
@@ -419,3 +420,33 @@ def test_secrets_are_redacted_from_health_and_run_log(settings):
     combined = (settings.radar_root / "_System" / "Run_Log.md").read_text(encoding="utf-8") + (settings.radar_root / "_System" / "Health.md").read_text(encoding="utf-8")
     assert token not in combined
     assert "[REDACTED]" in combined
+
+
+def test_reopen_same_source_preserves_previous_cycle(settings):
+    from app.vault.note_writer import build_metadata
+    old = source_item().model_copy(update={"deadline": datetime(2020, 1, 1, tzinfo=timezone.utc), "active": False})
+    original = build_metadata(old, rule_based_classify(old))
+    original["user_status"] = "applied"
+    for deadline in (None, datetime(2035, 1, 1, 18, tzinfo=timezone.utc)):
+        new = old.model_copy(update={"active": True if deadline is None else None, "deadline": deadline})
+        updated = build_metadata(new, rule_based_classify(new), existing=original)
+        assert updated["status"] == "active"
+        assert updated["deadline"] == ("2035-01-02" if deadline else None)
+        assert updated["cycle_history"][-1]["user_status"] == "applied"
+
+
+def test_digest_chunk_receipts_survive_timeout(settings):
+    from unittest.mock import AsyncMock
+    import httpx
+
+    service = RadarService(replace(settings, dry_run=False, telegram_chat_id="1"))
+    service._persist = AsyncMock(return_value=True)
+    client = AsyncMock()
+    client.send_message.side_effect = [{"result": {"message_id": 41}}, httpx.ReadTimeout("timeout")]
+    path = settings.radar_root / "_System" / "digest_state.json"
+    lines = [(str(i), SimpleNamespace(material_fingerprint="fp"), "x" * 2500) for i in range(2)]
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(service._send_chunks(client, path, "Digest", lines))
+    rows = load_state(path)["jobs"]
+    assert rows["0"]["message_id"] == 41 and rows["1"]["state"] == "delivery_unknown"
+    assert all(service._scheduled_reserved(rows, key, entry) for key, entry, _ in lines)

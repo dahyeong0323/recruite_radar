@@ -24,6 +24,15 @@ class OfficialCollector:
     def __init__(self, config, http):
         self.config, self.http = config, http
 
+    def defer_links(self, blocked_url=None, reason=''):
+        for link in self.pending_links:
+            if link['url'] in self.finished_links:
+                continue
+            if link['url'] == blocked_url:
+                link.update(state='blocked', outcome='blocked', assessment_reason=reason)
+            self.result.signals.append(link)
+            self.finished_links.add(link['url'])
+
     async def collect(self, as_of, *, cursor=None, detail_urls=None):
         cfg, result = self.config, Collection()
         self.result = result
@@ -116,7 +125,9 @@ class OfficialCollector:
                     if detail_url in seen_urls: continue
                     seen_urls.add(detail_url)
                     # MOFA posts include many non-event administrative announcements.
-                    if cfg.adapter == 'mofa' and not detail_urls and not re.search(r'행사|개최|설명회|간담회|포럼|회의|conference|forum|event', title, re.I): continue
+                    if cfg.adapter == 'mofa' and not detail_urls and not re.search(r'행사|개최|설명회|간담회|포럼|회의|로드쇼|NDR|네트워킹|conference|forum|event', title, re.I):
+                        self.finished_links.add(detail_url)
+                        continue
                     if result.details >= cfg.max_details:
                         result.signals.append({'url': detail_url, 'title': title, 'source_id': sid, 'reason': 'detail_budget'})
                         self.finished_links.add(detail_url)
@@ -126,7 +137,9 @@ class OfficialCollector:
                         result.details += 1
                         result.items.extend(html_detail(detail, cfg, detail_url, as_of, sid))
                         self.finished_links.add(detail_url)
-                    except AccessBlocked: raise
+                    except AccessBlocked as error:
+                        self.defer_links(detail_url, str(error))
+                        raise
                     except Exception as error:
                         result.errors.append(f'detail {sid}: {type(error).__name__}')
                         result.signals.append({'url': detail_url, 'title': title, 'source_id': sid, 'reason': 'detail_retry'})

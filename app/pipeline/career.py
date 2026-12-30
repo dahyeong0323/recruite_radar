@@ -36,12 +36,18 @@ def sections(item):
             ):
                 current = key
                 break
-        kind = current
-        if has("우대|preferred", line) and current not in ("intro", "apply"):
-            kind = "preferred"
-        elif has("필수", line) and current == "preferred":
-            kind = "required"
-        out[kind].append(line)
+        clauses = re.split(r"[,;，]|(?<=필수)\s+(?=\S)|(?<=우대)\s+(?=\S)", line) if current not in ("work", "intro", "apply") else [line]
+        for clause in clauses:
+            clause = clause.strip()
+            if not clause:
+                continue
+            kind = current
+            if current not in ("intro", "apply"):
+                if has("필수|required|mandatory", clause):
+                    kind = "required"
+                elif has("우대|preferred", clause):
+                    kind = "preferred"
+            out[kind].append(clause)
     if (
         item.raw_metadata.get("duties_text")
         and item.raw_metadata["duties_text"] != item.body_text
@@ -146,6 +152,11 @@ def classify_v3(item):
     cfg = config("career_scoring")
     conditions = evaluate(item, sec)
     found = [(row, x) for x in work for row in roles(x, finance)]
+    if sector and has(r"deal sourcing|due diligence|financial model(?:l)?ing|기업가치평가|투자실사", context + " " + " ".join(sec["unknown"])):
+        investment = next(row for row in cfg["roles"] if row[0] == "Investment")
+        found.append((investment, next((x for x in work + sec["unknown"] if has(
+            r"deal sourcing|due diligence|financial model(?:l)?ing|기업가치평가|투자실사", x)), title)))
+    found.sort(key=lambda pair: (-pair[0][1], pair[0][0], pair[1]))
     title_roles = roles(role_text(title, item.company_raw), finance)
     if not work and has("마케팅인력|마케팅본부|마케팅부문|마케팅팀|펀드회계|준법감시|운용지원", title):
         title_roles = [row for row in title_roles if row[0] not in {"Investment","Asset Management"}]

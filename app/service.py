@@ -19,12 +19,12 @@ from app.pipeline.update import IngestionPipeline
 from app.telegram.client import TelegramClient
 from app.telegram.formatter import job_alert
 from app.vault.frontmatter import parse_frontmatter
-from app.vault.git_sync import GitSync
+from app.vault.git_sync import GitSync, git_operation
 from app.vault.index import load_index
 from app.vault.status import mark_alerted
 from app.vault.repository import GLOBAL_VAULT_LOCK
 from app.vault.operation_lock import OperationInProgress, operation_lock
-from app.telegram.outbox import delivery_is_reserved, load_state as load_delivery_state, set_delivery
+from app.telegram.outbox import record_delivery, save_state, failure_receipt, delivery_is_reserved, load_state as load_delivery_state, set_delivery
 from app.utils.clock import now, today
 from app.utils.security import safe_exception
 
@@ -69,7 +69,7 @@ class RadarService:
         if self.settings.dry_run:
             return True
         async with GLOBAL_VAULT_LOCK:
-            result = await asyncio.to_thread(self._git().commit_and_push, message)
+            result = await git_operation(self._git().commit_and_push, message)
         return result.pushed
 
     def _collector(self, source: str):
@@ -80,7 +80,8 @@ class RadarService:
         entries = load_index(self.settings.index_path)
         selected = [
             entry for entry in entries
-            if not entry.detail_complete
+            if entry.status == "closed" and entry.deadline and 0 <= (today(self.settings.timezone) - entry.deadline).days <= 30
+            or not entry.detail_complete
             or entry.classification_status == "classification_pending"
             or (
                 entry.status == "active"
@@ -118,8 +119,8 @@ class RadarService:
         )
 
     async def collect_source(self, source: str, *, refresh: bool = False) -> dict:
-        collector = self._collector(source)
         try:
+            collector = self._collector(source)
             # Reject an already busy vault before starting network work.
             async with operation_lock(self.settings.vault_root):
                 pass
@@ -140,6 +141,8 @@ class RadarService:
             async with operation_lock(self.settings.vault_root, timeout=120):
                 return await self._collect_source_unlocked(source, refresh=refresh, prepared=(collector, items))
         except Exception as error:
+            await update_source_state_async(self.settings.state_path, source, success=False,
+                                            run_kind="refresh" if refresh else "collection")
             return {"source": source, "error": safe_exception(source, error, self.settings.secrets)}
 
     async def _collect_source_unlocked(self, source: str, *, refresh: bool = False, prepared=None) -> dict:
@@ -147,7 +150,7 @@ class RadarService:
         try:
             if not self.settings.dry_run:
                 async with GLOBAL_VAULT_LOCK:
-                    sync_result = await asyncio.to_thread(self._git().sync_remote)
+                    sync_result = await git_operation(self._git().sync_remote)
                 if not sync_result.pushed:
                     raise RuntimeError(sync_result.message)
             metrics = await self.pipeline.ingest(items, source=source)
@@ -170,7 +173,7 @@ class RadarService:
             if batch_persisted and not ingestion_failed and hasattr(collector, "commit_cursor"):
                 collector.commit_cursor()
             await update_operation_state_async(self.settings.state_path, "git", success=batch_persisted)
-            durable = not ingestion_failed and batch_persisted
+            durable = not metrics.errors and batch_persisted
             await update_source_state_async(
                 self.settings.state_path, source, success=durable,
                 seen_ids=[item.source_id for item in items] if durable else None,
@@ -279,8 +282,12 @@ class RadarService:
         sent: set[str] = set()
         try:
             incoming = {(item.source, item.source_id): item for item in items}
+            failures = 0
             for entry in sorted(entries, key=lambda e: e.priority != "S"):
                 if entry.id in sent or entry.priority not in {"A","S"} or not can_notify(entry):
+                    continue
+                if incoming and entry.classification_version and not any(
+                        (source, sid) in incoming for source, sid in entry.source_ids.items() if sid):
                     continue
                 finance_alert = entry.front_office and entry.seniority in {"Intern", "Trainee"} and entry.sector in {"VC", "CVC", "PE", "IB"}
                 content_alert = entry.category == "Content" and entry.seniority in {"Intern", "Trainee"}
@@ -290,6 +297,10 @@ class RadarService:
                 delivery = load_delivery_state(outbox_path).get("jobs", {}).get(entry.id) or {}
                 alert_fingerprint = entry.material_fingerprint or entry.fingerprint
                 delivered_current = delivery.get("state") == "delivered" and delivery.get("fingerprint") == alert_fingerprint
+                if delivery.get("state") == "sending":
+                    set_delivery(outbox_path, entry.id, "delivery_unknown", fingerprint=delivery.get("fingerprint"))
+                    await self._persist("radar: mark interrupted Telegram delivery uncertain")
+                    continue
                 if delivered_current or delivery.get("state") != "delivered" and delivery_is_reserved(delivery, as_of=now()):
                     continue
                 frontmatter, body = parse_frontmatter((self.settings.vault_root / entry.file_path).read_text(encoding="utf-8"))
@@ -352,22 +363,33 @@ class RadarService:
                     conversion_possible=frontmatter.get("conversion_possible"),
                 )
                 text, markup = job_alert(entry.id, source_item, classification)
-                set_delivery(outbox_path, entry.id, "sending", fingerprint=alert_fingerprint)
+                attempts = delivery.get("attempts", 0) + 1 if delivery.get("fingerprint") == alert_fingerprint else 1
+                set_delivery(outbox_path, entry.id, "sending", fingerprint=alert_fingerprint, attempts=attempts)
                 if not await self._persist("radar: reserve Telegram alert"):
+                    set_delivery(outbox_path, entry.id, "reservation_failed", fingerprint=alert_fingerprint, attempts=attempts - 1)
                     raise RuntimeError("could not durably reserve Telegram alert")
                 try:
-                    await client.send_message(self.settings.telegram_chat_id, text, reply_markup=markup)
+                    receipt = await client.send_message(self.settings.telegram_chat_id, text, reply_markup=markup)
+                    message_id = receipt.get("result", {}).get("message_id")
+                    if type(message_id) is not int or message_id <= 0:
+                        raise ValueError("Telegram receipt missing")
                 except Exception as error:
-                    set_delivery(outbox_path, entry.id, "failed", fingerprint=alert_fingerprint, detail=safe_exception("Telegram", error, self.settings.secrets))
-                    await self._persist("radar: record failed Telegram alert")
-                    raise
-                set_delivery(outbox_path, entry.id, "delivered", fingerprint=alert_fingerprint)
+                    set_delivery(outbox_path, entry.id, fingerprint=alert_fingerprint,
+                                 detail=safe_exception("Telegram", error, self.settings.secrets),
+                                 **failure_receipt(error, attempts, now()))
+                    if not await self._persist("radar: record failed Telegram alert"):
+                        raise RuntimeError("Telegram failure receipt push failed")
+                    failures += 1
+                    continue
+                set_delivery(outbox_path, entry.id, "delivered", fingerprint=alert_fingerprint, message_id=message_id)
                 await mark_alerted(self.settings.radar_root, entry.id, fingerprint=alert_fingerprint)
                 if not await self._persist("radar: record delivered Telegram alert"):
                     raise RuntimeError("Telegram delivered but delivery receipt push failed")
                 sent.add(entry.id)
         finally:
             await client.close()
+        if failures:
+            raise RuntimeError(f"{failures} Telegram alerts failed")
         return len(sent)
 
     async def send_digest(self) -> None:
@@ -395,54 +417,84 @@ class RadarService:
             if not await self._persist("radar: migrate digest delivery fingerprints"):
                 raise RuntimeError("could not persist digest fingerprint migration")
         digest_path = self.settings.radar_root / "_System" / "digest_state.json"
-        digest_state = load_delivery_state(digest_path).get("jobs", {})
+        digest_state = load_delivery_state(digest_path)["jobs"]
         immediate_state = load_delivery_state(self.settings.radar_root / "_System" / "notification_outbox.json").get("jobs", {})
         selected = [
             entry for entry in entries
             if can_notify(entry) and entry.priority == "B"
-            and (digest_state.get(entry.id) or {}).get("fingerprint") != (entry.material_fingerprint or entry.fingerprint)
+            and not self._scheduled_reserved(digest_state, entry.id, entry)
         ]
         pending_a = []
         for entry in entries:
             if not can_notify(entry) or entry.priority not in {"S","A"}:
                 continue
             frontmatter, _ = parse_frontmatter((self.settings.vault_root / entry.file_path).read_text(encoding="utf-8"))
-            if not frontmatter.get("telegram_alerted_at") and (immediate_state.get(entry.id) or {}).get("state") != "delivered":
+            if (not frontmatter.get("telegram_alerted_at") and not delivery_is_reserved(immediate_state.get(entry.id) or {})
+                    and not self._scheduled_reserved(digest_state, entry.id, entry)):
                 pending_a.append(entry)
         if not selected and not pending_a:
             return
         client = TelegramClient(self.settings.telegram_bot_token)
         try:
-            lines = ["📡 Korea Finance & Content Recruiting Radar — Daily Digest", ""]
-            if pending_a:
-                lines.append("즉시 알림 미전송 S/A 공고")
-                lines.extend(f"{'[LINKAREER] ' if entry.source_ids.get('linkareer') else ''}{'[CONTENT] ' if entry.category == 'Content' else ''}{entry.priority} | {entry.company or 'Unknown'} — {entry.title} | {entry.deadline or '마감 미상'} | {entry.summer_fit if entry.category == 'Content' else entry.sector}" for entry in pending_a)
-                lines.append("")
-            lines.append("신규/미확인 B 공고")
-            lines.extend(f"{'[LINKAREER] ' if entry.source_ids.get('linkareer') else ''}{'[CONTENT] ' if entry.category == 'Content' else ''}B | {entry.company or 'Unknown'} — {entry.title} | {entry.deadline or '마감 미상'} | {entry.relevance_score}" for entry in selected)
-            lines.extend(["", f"통계: B {len(selected)}개 · A 알림대기 {len(pending_a)}개 · 전체 active {sum(1 for entry in entries if entry.status == 'active')}개"])
-            chunks: list[str] = []
-            current = ""
-            for line in lines:
-                candidate = f"{current}\n{line}" if current else line
-                if len(candidate) > 3500 and current:
-                    chunks.append(current)
-                    current = line
-                else:
-                    current = candidate
-            if current:
-                chunks.append(current)
-            for chunk in chunks:
-                await client.send_message(self.settings.telegram_chat_id, chunk)
-            for entry in selected:
-                set_delivery(digest_path, entry.id, "delivered", fingerprint=entry.material_fingerprint or entry.fingerprint)
-            if not await self._persist("radar: record daily digest delivery"):
-                raise RuntimeError("daily digest delivered but receipt push failed")
+            lines = []
+            for entry in pending_a + selected:
+                label = "[LINKAREER] " if entry.source_ids.get("linkareer") else ""
+                label += "[CONTENT] " if entry.category == "Content" else ""
+                extra = entry.relevance_score if entry.priority == "B" else entry.summer_fit if entry.category == "Content" else entry.sector
+                line = f"{label}{entry.priority} | {entry.company or 'Unknown'} — {entry.title} | {entry.deadline or '마감 미상'} | {extra}"
+                lines.append((entry.id, entry, line))
+            title = f"📡 Korea Finance & Content Recruiting Radar — Daily Digest\nB {len(selected)}개 · A 알림대기 {len(pending_a)}개"
+            await self._send_chunks(client, digest_path, title, lines)
             await update_operation_state_async(self.settings.state_path, "telegram", success=True)
             if not await self._persist("radar: record digest health"):
                 raise RuntimeError("could not persist digest health")
         finally:
             await client.close()
+
+    @staticmethod
+    def _scheduled_reserved(rows, key, entry):
+        row = rows.get(key, {})
+        return delivery_is_reserved(row) and (row.get("state") != "delivered" or
+            row.get("fingerprint") == (entry.material_fingerprint or entry.fingerprint))
+
+    async def _send_chunks(self, client, path, title, lines):
+        data = load_delivery_state(path)
+        chunks, current, records = [], title, []
+        for key, entry, line in lines:
+            line = line[:3200]
+            if len(current) + len(line) + 1 > 3500:
+                chunks.append((current, records))
+                current, records = title, []
+            current += "\n" + line
+            records.append((key, entry.material_fingerprint or entry.fingerprint))
+        if records:
+            chunks.append((current, records))
+        for text, records in chunks:
+            attempts = max(data["jobs"].get(key, {}).get("attempts", 0) for key, _ in records) + 1
+            for key, fingerprint in records:
+                record_delivery(data, key, "sending", fingerprint=fingerprint, attempts=attempts)
+            save_state(path, data)
+            if not await self._persist("radar: reserve Telegram message chunk"):
+                for key, fingerprint in records:
+                    record_delivery(data, key, "reservation_failed", fingerprint=fingerprint, attempts=attempts - 1)
+                save_state(path, data)
+                raise RuntimeError("chunk reservation failed")
+            try:
+                receipt = await client.send_message(self.settings.telegram_chat_id, text)
+                message_id = receipt.get("result", {}).get("message_id")
+                if type(message_id) is not int or message_id <= 0:
+                    raise ValueError("Telegram receipt missing")
+            except Exception as error:
+                for key, fingerprint in records:
+                    record_delivery(data, key, fingerprint=fingerprint, **failure_receipt(error, attempts, now()))
+                save_state(path, data)
+                await self._persist("radar: record Telegram chunk failure")
+                raise
+            for key, fingerprint in records:
+                record_delivery(data, key, "delivered", fingerprint=fingerprint, message_id=message_id)
+            save_state(path, data)
+            if not await self._persist("radar: record Telegram chunk receipt"):
+                raise RuntimeError("chunk receipt push failed")
 
     def _migrate_legacy_digest_state(self, entries) -> bool:
         digest_path = self.settings.radar_root / "_System" / "digest_state.json"
@@ -482,17 +534,18 @@ class RadarService:
         current_day = today(self.settings.timezone)
         due = [entry for entry in entries if can_notify(entry) and entry.user_status in {"interested", "will_apply"} and entry.deadline]
         due = [entry for entry in due if (entry.deadline - current_day).days in {1, 3}]
-        due = [entry for entry in due if (reminder_state.get(f"{entry.id}:{current_day.isoformat()}:{(entry.deadline - current_day).days}") or {}).get("state") != "delivered"]
+        due = [entry for entry in due if not delivery_is_reserved(
+            reminder_state.get(f"{entry.id}:{current_day.isoformat()}:{(entry.deadline - current_day).days}", {}))]
         if not due:
             return
         client = TelegramClient(self.settings.telegram_bot_token)
         try:
-            await client.send_message(self.settings.telegram_chat_id, "⏰ 마감 알림\n\n" + "\n".join(f"{entry.title} — D-{(entry.deadline - current_day).days}" for entry in due))
+            lines = []
             for entry in due:
                 days = (entry.deadline - current_day).days
-                set_delivery(reminder_path, f"{entry.id}:{current_day.isoformat()}:{days}", "delivered", fingerprint=entry.material_fingerprint or entry.fingerprint)
-            if not await self._persist("radar: record deadline reminder delivery"):
-                raise RuntimeError("deadline reminder delivered but receipt push failed")
+                key = f"{entry.id}:{current_day.isoformat()}:{days}"
+                lines.append((key, entry, f"{entry.title} — D-{days}"))
+            await self._send_chunks(client, reminder_path, "⏰ 마감 알림", lines)
             await update_operation_state_async(self.settings.state_path, "telegram", success=True)
             if not await self._persist("radar: record reminder health"):
                 raise RuntimeError("could not persist reminder health")

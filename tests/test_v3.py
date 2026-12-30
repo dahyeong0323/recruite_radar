@@ -390,6 +390,7 @@ def test_s_alert_once(settings, monkeypatch):
     i = sample("콘텐츠 VC 투자심사 신입", "담당업무\n투자심사")
     asyncio.run(RadarService(s).pipeline.ingest([i]))
     client = AsyncMock()
+    client.send_message.return_value = {"ok": True, "result": {"message_id": 1}}
     monkeypatch.setattr(service, "TelegramClient", Mock(return_value=client))
     s = replace(s, dry_run=False, telegram_chat_id="mock", telegram_bot_token="mock")
     instance = RadarService(s)
@@ -489,3 +490,22 @@ def test_overseas_multi_team_business_development():
 def test_domestic_content_business_development():
     c = classify_v3(sample("글로벌 콘텐츠 사업개발 신입", raw_metadata={"location":"서울"}))
     assert c.priority == "A" and c.career_fit_score == 80
+
+
+@pytest.mark.parametrize("body", ["관련 업무 5년 이상", "경력 3년 이상 필수, 영어 우대",
+                                 "영어 우대, 경력 3년 이상 필수", "3 years of experience"])
+def test_required_experience_blocks_alerts(body):
+    result = classify_v3(sample("VC 투자심사 인턴", body))
+    assert result.application_status == "ineligible"
+    assert result.priority == "S"
+
+
+def test_student_scope_and_work_order():
+    result = classify_v3(sample("VC 투자팀 인턴", "대학원 재학생 지원 불가\n학부 재학생 지원 가능"))
+    assert result.student_eligible is True
+    result = classify_v3(sample("VC 투자팀 인턴", "국내 4년제 대학 재학생 지원 가능"))
+    assert result.student_eligible is None and result.application_status == "needs_verification"
+    scores = [classify_v3(sample("VC 투자팀 인턴", "담당업무\n" + body)).career_fit_score
+              for body in ("사무보조\n투자검토 및 기업가치평가", "투자검토 및 기업가치평가\n사무보조")]
+    assert scores[0] == scores[1] >= 75
+    assert classify_v3(sample("PE Analyst Intern", "Deal sourcing and due diligence")).priority in ("A", "S")

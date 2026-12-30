@@ -216,3 +216,56 @@ def test_kotra_programme_and_public_session_never_collapse(settings):
         assert {e.facts.start_date for e in events}=={date(2026,11,11),date(2026,11,12)}
         assert len([e for e in events if e.facts.business_application_deadline])==1
     asyncio.run(run())
+
+
+def test_watch_rotation_preserves_cached_config(settings):
+    from copy import deepcopy
+    from app.events.config import config_data
+    from app.events.coverage_discovery import query_candidates
+
+    service = EventService(settings)
+    config = config_data(settings, 'coverage')
+    original = deepcopy(config)
+    watch = canonical()
+    watch.assessment_status = 'watching'
+    for i in range(10_000):
+        service.repository.load = lambda: [watch] if i % 2 else []
+        queries = query_candidates(service, {}, STAMP, 3)
+        assert len(queries) == 17 + i % 2
+    assert len(config['general_queries']) == 11
+    assert config == original
+    assert query_candidates(service, {}, STAMP, 2)[:11] == original['general_queries']
+
+
+def test_health_active_missing_retired_and_budget(settings):
+    from app.events.coverage_discovery import active_queries, reconcile_queries
+    service = EventService(replace(settings, event_coverage_enabled=True))
+    service.clock = lambda: STAMP
+    watches = []
+    for i in range(30):
+        event = canonical()
+        event.assessment_status = "watching"
+        event.facts.organizers = [f"Organization {i}"]
+        watches.append(event)
+    service.repository.load = lambda: watches
+    ledger = {}
+    reconcile_queries(service, ledger, STAMP)
+    assert service.health()["coverage"]["budget_shortfall"] == 11
+    assert len(service.health()["coverage"]["missing_queries"]) == 47
+    watches.clear()
+    reconcile_queries(service, ledger, STAMP)
+    active = active_queries(service.settings, [])
+    row = ledger["queries"][query_id(active["core"][0])]
+    row.update(status="success", last_success_at=(STAMP - timedelta(hours=72)).isoformat())
+    write_json(service.repository.system / "state.json", {"search": ledger, "search_status": "success"})
+    coverage = service.health()["coverage"]
+    assert coverage["retired_queries"] == 30
+    assert len(coverage["overdue_queries"]) == 1
+    assert len(coverage["missing_queries"]) == 16
+
+
+def test_adjacent_event_claim_keeps_dates_unverified():
+    html = article("Korea Exchange announced its investor roadshow in London on 12 January 2027.</p>"
+                   "<p>The tour will also visit Zurich.")
+    rows = announcement_items(html, cfg(), "https://example.com/news", STAMP)
+    assert any(row.facts.city == "Zurich" and not row.verified_at and not row.facts.start_date for row in rows)

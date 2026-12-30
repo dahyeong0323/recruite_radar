@@ -8,9 +8,9 @@ from bs4 import BeautifulSoup
 from app.events.models import EventFacts
 from app.events.normalize import CITIES, MONTHS, normalized, parse_dates, city_name
 
-ACTION = r'roadshow|road show|marketing tour|investor meeting|capital market conference|\bNDR\b|로드쇼|기업설명회|투자설명회|상담회|global partnership|글로벌 파트너|business matchmaking|비즈니스 상담|partnership.*(?:event|forum)|행사.*(?:개최|진행)'
-KOREA = r'\bkorea(?:n)?\b|한국|대한민국|한[-–·]스위스'
-PLACE_ACTION = r'tour|travell?ing|starting|visit|held|taking place|venue|location|in\s|to\s|개최|장소|취리히|제네바'
+ACTION = r'tournée des investisseurs|rencontre avec les investisseurs|investorentreffen|investorenveranstaltung|roadshow|road show|marketing tour|investor meeting|capital market conference|\bNDR\b|로드쇼|기업설명회|투자설명회|상담회|global partnership|글로벌 파트너|business matchmaking|비즈니스 상담|partnership.*(?:event|forum)|행사.*(?:개최|진행)'
+KOREA = r'corée|coréen|südkorea|koreanisch|\bkorea(?:n)?\b|한국|대한민국|한[-–·]스위스'
+PLACE_ACTION = r'\bà\s|\bnach\s|\bbesucht\b|\bvisite\b|tour|travell?ing|starting|visit|held|taking place|venue|location|in\s|to\s|개최|장소|취리히|제네바'
 
 
 def published_date(soup):
@@ -51,10 +51,21 @@ def announcement_items(html, config, url, as_of, source_id=None):
     title = title_node.get_text(' ', strip=True)
     published = published_date(BeautifulSoup(html, 'html.parser'))
     blocks = [part.strip() for n in body.select('p, li')
-              for part in re.split(r'\n\s*\n',n.get_text('\n',strip=True)) if len(part.strip()) > 35]
+              for part in re.split(r'\n\s*\n',n.get_text('\n',strip=True)) if part.strip()]
     if not blocks: blocks = [t.strip() for t in body.get_text('\n', strip=True).splitlines() if t.strip()]
     result = []
-    for block in dict.fromkeys(blocks):
+    candidates = []
+    for index, block in enumerate(blocks):
+        previous = blocks[index - 1] if index else title
+        if (city_name(block) and not re.search(ACTION, block, re.I)
+                and re.search(ACTION, previous, re.I)
+                and re.search(r'\b(?:it|the tour|the roadshow|they|also|next|then|elle|il|sie|die tour|the delegation|the organizers|the exchange|the company|the group)\b|이어|이번|해당|이후', block, re.I)):
+            candidates.append((previous + ' ' + block, True))
+        elif re.search(ACTION, block, re.I) and not re.search(KOREA, block, re.I) and re.search(KOREA, title, re.I):
+            candidates.append((title + ' ' + block, config.source_role != 'organizer'))
+        else:
+            candidates.append((block, False))
+    for block, joined in dict.fromkeys(candidates):
         organizers = [name for name,aliases in config.organization_aliases.items()
                       if any(re.search(r'(?<!\w)'+re.escape(alias)+r'(?!\w)',block,re.I) for alias in [name,*aliases])]
         # Geography, subject and actual event action must belong to one claim.
@@ -76,7 +87,8 @@ def announcement_items(html, config, url, as_of, source_id=None):
                       for alias in [name,*aliases] for m in re.finditer(r'(?<!\w)'+re.escape(alias)+(r'(?!\w)' if alias.isascii() else r'(?=\s|[의에서.,]|$)'),block,re.I)]
         route_cities=list(dict.fromkeys(name for _,name in sorted(route_hits)))
         route = bool(re.search(r'tour|roadshow|로드쇼',block,re.I) and len(route_cities)>1)
-        if route: start = end = None
+        if route or joined: start = end = None
+        if joined: year = month = None
         kinds = ['investor_roadshow'] if re.search(r'roadshow|marketing tour|로드쇼', block, re.I) else ['investor_meeting'] if re.search(r'\bNDR\b|investor meeting|기업설명회|투자설명회', block, re.I) else ['business_matchmaking'] if re.search(r'matchmaking|상담회|비즈니스 상담', block, re.I) else ['business_partnership']
         retrospective = bool(re.search(r'was held|held.*last year|개최하였|개최했|진행했다', block, re.I))
         future = bool(re.search(r'preparing|will |planned|upcoming|예정|개최합니다|invite', block, re.I))
@@ -90,6 +102,10 @@ def announcement_items(html, config, url, as_of, source_id=None):
                 official_url=url if config.source_role=='organizer' else None)
             root = source_item(config, str(source_id or url)+':campaign', url, parent, as_of)
             root.published_at=published;root.evidence.update(event_claim=block[:700],korea_claim=block[:700],source_role=config.source_role)
+            if joined:
+                root.detail_complete = False
+                root.verified_at = None
+                root.evidence['adjacent_claim'] = True
             result.append(root)
         for city in cities:
             facts = EventFacts(title=title + (' — ' + city if route else ''), description=block,
@@ -111,6 +127,10 @@ def announcement_items(html, config, url, as_of, source_id=None):
             item.published_at = published
             item.evidence.update(event_claim=block[:700], korea_claim=block[:700], swiss_claim=block[:700],
                                  source_role=config.source_role, publication=published.isoformat() if published else '')
+            if joined:
+                item.detail_complete = False
+                item.verified_at = None
+                item.evidence['adjacent_claim'] = True
             result.append(item)
     return result
 

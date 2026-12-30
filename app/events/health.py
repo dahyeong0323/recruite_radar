@@ -39,42 +39,62 @@ def event_health(repository, configs, as_of):
         from app.events.config import config_data
         prefs = config_data(repository.settings,'coverage')
         required = prefs.get('required_organizations',[])
-        search_on = state.get('search_status') in {'success','partial'}
+        search_on = state.get('search_status') in {'success','partial'} and bool(state.get('search', {}).get('last_nonempty_at'))
         gaps = []
         for source in required:
             cfg = next((c for c in configs if c.id == source),None)
             if not cfg or not cfg.enabled and not search_on:
                 gaps.append(source + ': no working collector or search discovery')
-        if not search_on: gaps.append('search: ' + state.get('search_status','not_configured'))
+        if not search_on:
+            gaps.append('search: ' + state.get('search_status','not_configured'))
+        elif state.get('search_status') == 'partial':
+            gaps.append('search: partial')
         queries = state.get('search',{}).get('queries',{})
-        from app.events.coverage_discovery import query_id
-        configured = {query_id(q) for group in ('core_queries', 'general_queries', 'watch_queries')
-                      for q in prefs.get(group, [])}
-        for qid,row in queries.items():
-            # Retired and dynamic queries remain in the audit ledger. They
-            # must not keep current coverage degraded indefinitely.
-            if qid not in configured and not row.get('query', '').endswith('roadshow event registration'):
-                continue
+        from app.events.coverage_discovery import active_queries, query_id
+        events = repository.load()
+        groups = active_queries(repository.settings, events)
+        configured = {query_id(q) for values in groups.values() for q in values}
+        missing, overdue = [], []
+        hours = prefs.get('query_max_age_hours', 72)
+        for qid in sorted(configured):
+            row = queries.get(qid, {})
             if row.get('status') in {'failed','reserved'}: gaps.append('query ' + qid + ': ' + row['status'])
-            checked = row.get('last_completed_at')
-            if checked and as_of-datetime.fromisoformat(checked) > timedelta(hours=prefs.get('query_max_age_hours',72)):
-                gaps.append('query ' + qid + ': overdue')
-        stale = sum(e.assessment_status == 'stale' for e in repository.load())
+            checked = row.get('last_success_at') or (row.get('last_completed_at') if row.get('status') == 'success' else None)
+            if not checked:
+                missing.append(qid)
+            elif as_of - datetime.fromisoformat(checked) >= timedelta(hours=hours):
+                overdue.append(qid)
+        if missing: gaps.append(f'{len(missing)} active queries without successful coverage')
+        if overdue: gaps.append(f'{len(overdue)} active queries overdue')
+        # Three scheduled windows of four requests per Zurich day.
+        daily = min(20, 12)
+        if repository.settings.event_search_provider == 'brave' and repository.settings.event_search_free_verified:
+            daily = min(daily, repository.settings.event_search_free_remaining / 30)
+        capacity = daily * hours / 24
+        shortfall = max(0, len(configured) - capacity)
+        if shortfall: gaps.append(f'search budget shortfall: {shortfall:g} queries per coverage window')
+        stale = sum(e.assessment_status == 'stale' and e.user_status in {'interested','registered'} for e in events)
         if stale: gaps.append(f'{stale} stale Watch records')
-        blocked = sum(s.get('outcome') == 'blocked' and s.get('state') in {'pending', 'blocked'}
+        blocked = sum(s.get('state') == 'blocked' or s.get('outcome') == 'blocked' and s.get('state') == 'pending'
                       for s in queue.get('signals',{}).values())
         if blocked: gaps.append(f'{blocked} blocked discovery signals')
         coverage = {'status':'DEGRADED' if gaps else 'HEALTHY','gaps':gaps,
                     'validation_pending':[c.id for c in configs if c.required_coverage and not c.enabled],
-                    'stale_watch':stale,'blocked_signals':blocked}
+                    'stale_watch':stale,'blocked_signals':blocked, 'missing_queries': missing,
+                    'overdue_queries': overdue, 'retired_queries': len(set(queries) - configured),
+                    'budget_shortfall': shortfall, 'last_run':state.get('search', {}).get('last_run', {})}
+    if status == 'HEALTHY' and coverage['status'] == 'DEGRADED':
+        status = 'DEGRADED'
     return {'status': status, 'coverage': coverage, 'sources': rows, 'delivery_unknown': unknown, 'queue_pending': pending,
             'delivery_failures': delivery_failures, 'search': state.get('search_status', 'not_configured'), 'index_errors': diagnostics.get('count', 0)}
 
 
 def record_log(repository, data, as_of, secrets=()):
     from app.utils.security import redact
-    path = repository.system / 'Logs' / (as_of.strftime('%Y-%m') + '.jsonl')
+    path = repository.system / 'Logs' / (as_of.strftime('%Y-%m-%d') + '.jsonl')
     existing = path.read_text(encoding='utf-8') if path.exists() else ''
+    if data.get('run_id') and any(json.loads(line).get('run_id') == data['run_id'] for line in existing.splitlines() if line):
+        return
     atomic_write_text(path, existing + redact(json.dumps(data, ensure_ascii=False, default=str), secrets) + '\n')
 
 
@@ -82,6 +102,9 @@ def write_health(repository, data):
     lines = ['# Swiss Korea Event Radar Health', '', f'- State: **{data["status"]}**',
              f'- Uncertain deliveries: {data.get("delivery_unknown", 0)}', f'- Pending discovery: {data.get("queue_pending", 0)}',
              f'- Search: {data.get("search", "not_configured")}', '', '| Source | Enabled | Outcome | Last success |', '|---|---|---|---|']
+    if 'spool' in data:
+        spool = data['spool']
+        lines.append(f"\n- Staged: {spool['pending']} / Oldest seconds: {spool['oldest_seconds']} / Quarantined: {spool['quarantined']}")
     lines[5:5] = [f'- Coverage: {data.get("coverage",{}).get("status","DISABLED")}',
                   *['- Coverage gap: '+g for g in data.get('coverage',{}).get('gaps',[])]]
     lines.extend(f'| {r["source"]} | {r["enabled"]} | {r.get("outcome", "never")} | {r.get("last_success_at", "never")} |' for r in data.get('sources', []))

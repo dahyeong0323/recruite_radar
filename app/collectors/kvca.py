@@ -81,7 +81,11 @@ class KvcaCollector(CollectorBase):
         posted_at = parse_datetime_text(row_text(posted_node)) if posted_node else entry.posted_at
         # Explicit rolling recruitment has no fixed deadline even if the board
         # supplies a placeholder date.
-        deadline = None if re.search(r"채용시|상시|수시", body) else (parse_deadline(row_text(deadline_node)) if deadline_node else None) or parse_deadline(body)
+        deadline_text = row_text(deadline_node) if deadline_node else ""
+        rolling = re.search(r"(?:접수|지원|모집|채용)\s*(?:기간|마감(?:일)?|기한)?\s*[:：]?\s*(?:채용\s*시|상시|수시)", body)
+        deadline = None if rolling else parse_deadline(deadline_text)
+        if not rolling and not deadline and not re.search(r"채용시|상시|수시", deadline_text):
+            deadline = parse_deadline(body)
         company = infer_company_from_title(title)
         return SourceItem(
             source="kvca",
