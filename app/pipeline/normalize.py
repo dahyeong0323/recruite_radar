@@ -5,6 +5,7 @@ from pathlib import Path
 
 import yaml
 from app.config_paths import config_directory
+from app.pipeline.candidates import config
 
 from app.models import SourceItem
 from app.utils.text import clean_text, normalize_company, normalize_title
@@ -19,6 +20,9 @@ def _load_aliases() -> dict[str, list[str]]:
 
 
 ALIASES = _load_aliases()
+for _row in config("company_watchlist"):
+    if _row["verification_status"] == "fallback" and _row["aliases"]:
+        ALIASES.setdefault(_row["canonical_name"], []).extend(_row["aliases"])
 
 
 @dataclass(frozen=True)

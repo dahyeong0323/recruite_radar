@@ -119,6 +119,8 @@ class CollectorBase:
 
     def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
+        self.exclusions = {}
+        self.query_counts = {}
         self._client = client
         self._external_client = client is not None
         self._domain_semaphores: dict[str, asyncio.Semaphore] = {}
@@ -172,6 +174,8 @@ class CollectorBase:
             raise RuntimeError("collector must be used as an async context manager")
 
         async def request() -> dict:
+            if getattr(self, "reserve_attempt", None):
+                self.reserve_attempt()
             async with self._semaphore_for(url):
                 response = await self._client.get(url, params=params, headers={"Accept": "application/json"})
                 response.raise_for_status()

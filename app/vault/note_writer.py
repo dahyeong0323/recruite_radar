@@ -125,13 +125,13 @@ def build_metadata(
     effective_active = None if preserve_official else item.active
     status = "closed" if effective_active is False or (deadline_date is not None and deadline_date < today()) else "active" if effective_active is True else existing.get("status", "active")
     # A failed LLM may retain an old label only when the source does not contradict it.
-    grounded = validate_source_result(item, classification)
+    grounded = classification if classification.classification_version else validate_source_result(item, classification)
     contradictory = bool(existing and (
         existing.get("seniority") in {"Intern", "Trainee"} and grounded.seniority not in {"Intern", "Trainee"}
         or existing.get("priority") == "A" and grounded.priority != "A" and grounded.seniority in {"Experienced", "Unknown", "Senior"}
     ))
     detail_failed = bool(item.raw_metadata.get("detail_error"))
-    pending = (classification.status == "classification_pending" or detail_failed or preserve_official) and not contradictory
+    pending = preserve_official or (classification.status == "classification_pending" or detail_failed or preserve_official) and not contradictory
     sector = existing.get("sector", "Unknown") if pending and existing.get("sector") else classification.sector if classification.sector != "Unknown" else existing.get("sector", "Unknown")
     subsector = existing.get("subsector") if pending and existing.get("subsector") else classification.subsector or existing.get("subsector")
     role_family = existing.get("role_family", "Other") if pending and existing.get("role_family") else classification.role_family if classification.role_family != "Other" else existing.get("role_family", "Other")
@@ -158,12 +158,12 @@ def build_metadata(
                 "experience_max": classification.experience_max if classification.experience_max is not None else existing.get("experience_max"),
             }
     )
-    scored = merged_classification if classification.category != "Finance" else apply_scores(
+    scored = merged_classification if classification.classification_version or classification.category != "Finance" else apply_scores(
         merged_classification, active=status == "active", location=location,
         deadline=_date_only(item.deadline) or _date_only(existing.get("deadline")),
         requirements_present=bool(item.body_text) or bool(existing),
     )
-    if classification.category != 'Finance' and scored.job_fit_score is not None:
+    if not classification.classification_version and classification.category != 'Finance' and scored.job_fit_score is not None:
         from app.pipeline.job_fit import apply_job_fit
         scored = apply_job_fit(scored, item.model_copy(update={'active': status == 'active',
             'start_date': item.start_date or existing.get('start_date'),
@@ -235,7 +235,22 @@ def build_metadata(
         "fingerprint": item_fingerprint(item),
         "tags": sorted({"recruiting", normalized.company_normalized or classification.category.casefold(), classification.category.casefold(), sector.casefold()}),
     }
+    from app.models import CareerFields
+    if existing.get("classification_version") and pending:
+        metadata.update({key: existing[key] for key in CareerFields.model_fields if key in existing})
+        metadata["job_fit_policy_version"] = existing.get("job_fit_policy_version")
+    elif classification.classification_version and not (pending and existing):
+        metadata.update(classification.model_dump(include=set(CareerFields.model_fields)))
+        metadata.update(job_fit_policy_version=3, summer_fit=scored.summer_fit,
+                        summer_fit_reason=scored.summer_fit_reason)
+        if student_eligible is False or status == "closed":
+            metadata.update(application_status="ineligible", eligibility_status="ineligible",
+                            actionability_score=0, application_score=0)
     metadata["material_fingerprint"] = canonical_material_fingerprint(metadata)
+    if existing.get("suppressed_fingerprint"):
+        metadata["suppressed_fingerprint"] = existing["suppressed_fingerprint"]
+    if (item.raw_metadata.get("historical") and not existing) or (existing and classification.classification_version != existing.get("classification_version")):
+        metadata["suppressed_fingerprint"] = metadata["material_fingerprint"]
     return metadata
 
 
@@ -314,6 +329,7 @@ def render_job_note(
 
 ## 한눈에 보기
 
+{('**Career** ' + ' / '.join(metadata.get('career_tracks', [])) + ' · ' + str(metadata.get('primary_function'))) if metadata.get('classification_version') else ''}
 - **Priority:** {metadata.get('priority')}
 - **Category:** {metadata.get('category', 'Finance')}
 - **Sector:** {metadata.get('sector')} / {metadata.get('role_family')}

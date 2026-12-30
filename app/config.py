@@ -60,6 +60,8 @@ class Settings:
     saramin_api_url: str
     github_token: str | None = None
     ssh_deploy_key: str | None = None
+    career_v3: bool = False
+    career_llm: bool = False
     saramin_daily_limit: int = 470
     saramin_keywords_per_run: int = 8
     saramin_content_keywords_per_run: int = 3
@@ -152,6 +154,8 @@ def load_settings(project_root: Path | None = None) -> Settings:
         saramin_api_url=os.getenv("SARAMIN_API_URL", "https://oapi.saramin.co.kr/job-search"),
         github_token=os.getenv("GITHUB_TOKEN") or None,
         ssh_deploy_key=os.getenv("SSH_DEPLOY_KEY") or None,
+        career_v3=_bool_env("CAREER_V3", False),
+        career_llm=_bool_env("CAREER_LLM", False),
         saramin_daily_limit=int(os.getenv("SARAMIN_DAILY_LIMIT", "470")),
         saramin_keywords_per_run=int(os.getenv("SARAMIN_KEYWORDS_PER_RUN", "8")),
         saramin_content_keywords_per_run=int(os.getenv("SARAMIN_CONTENT_KEYWORDS_PER_RUN", "3")),

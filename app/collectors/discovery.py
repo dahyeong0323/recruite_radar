@@ -63,6 +63,7 @@ class DiscoveryCollector(CollectorBase):
         self.first_ids: dict[str, str | None] = {}
         self._selected_count = 0
         self._state_path = settings.radar_root / "_System" / "discovery_state.json"
+        self.resume = dict(self._state().get(self.source,{}).get("resume",{}))
 
     async def __aenter__(self):
         await super().__aenter__()
@@ -86,7 +87,11 @@ class DiscoveryCollector(CollectorBase):
             from app.config_paths import config_directory
             path = config_directory() / "discovery_keywords.yaml"
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return [str(row["term"]) for row in data.get("keywords", []) if isinstance(row, dict) and row.get("term")]
+        terms = [str(row["term"]) for row in data.get("keywords", []) if isinstance(row, dict) and row.get("term")]
+        if self.settings.career_v3:
+            from app.pipeline.candidates import config
+            terms = list(dict.fromkeys([t for group in config("search_keywords")["tiers"] for t in group]+terms))
+        return terms
 
     def _keyword_window(self) -> list[str]:
         keywords = self._keywords()
@@ -94,17 +99,31 @@ class DiscoveryCollector(CollectorBase):
             raise CollectorError("discovery keyword config is empty")
         row = self._state().get(self.source) or {}
         start = int(row.get("keyword_cursor", 0)) % len(keywords)
+        if row.get("next_keyword") in keywords:
+            start = keywords.index(row["next_keyword"])
+        self.start = start
         count = max(1, min(int(getattr(self.settings, f"{self.source}_keywords_per_run")), len(keywords)))
         self._selected_count = count
+        if self.settings.career_v3:
+            from app.keyword_plan import due, tiers
+            levels = tiers(keywords)
+            history = {k:{"success":r["last_crawled_at"],"attempt":r["last_crawled_at"]}
+                       for k,r in row.get("watermarks",{}).items() if r.get("last_crawled_at")}
+            pending = [k for k in self.resume if k in keywords]
+            selected = due({k:levels[k] for k in keywords if k not in pending},history,count,datetime.now(timezone.utc))
+            self._selected_count = min(count,len(pending+selected))
+            return (pending+selected)[:count]
         return [keywords[(start + offset) % len(keywords)] for offset in range(count)]
 
     def commit_cursor(self) -> None:
-        if not self._selected_count:
+        if not self._selected_count and not self.resume:
             return
         data = self._state()
         row = data.setdefault(self.source, {})
         keywords = self._keywords()
-        row["keyword_cursor"] = (int(row.get("keyword_cursor", 0)) + self._selected_count) % len(keywords)
+        row["resume"] = self.resume
+        row["keyword_cursor"] = (self.start + self._selected_count) % len(keywords)
+        row["next_keyword"] = keywords[row["keyword_cursor"]]
         watermarks = row.setdefault("watermarks", {})
         timestamp = datetime.now(timezone.utc).isoformat()
         for keyword, source_id in self.first_ids.items():
@@ -147,7 +166,9 @@ class DiscoveryCollector(CollectorBase):
         encountered: set[str] = set()
         for keyword_index, keyword in enumerate(selected):
             previous_page: tuple[str, ...] | None = None
-            for page in range(1, page_limit + 1):
+            progress = self.resume.pop(keyword,{})
+            start = min(progress.get("page",1),page_limit)
+            for page in range(start, page_limit + 1):
                 try:
                     entries, total = self.parse_list(await self._list_page(keyword, page), keyword, page)
                 except StructuralDriftError:
@@ -160,12 +181,16 @@ class DiscoveryCollector(CollectorBase):
                 self.pages_scanned += 1
                 self.postings_scanned += len(entries)
                 page_ids = tuple(entry.source_id for entry in entries)
-                if page == 1:
-                    self.first_ids[keyword] = page_ids[0] if page_ids else None
+                if page == start:
+                    self.first_ids[keyword] = progress.get("first",page_ids[0] if page_ids else None)
                 if not entries or page_ids == previous_page:
                     break
                 previous_page = page_ids
+                seen = set(progress.get("ids",[])) if page == start else set()
+                self.query_counts[keyword] = self.query_counts.get(keyword,0)+len(entries)
                 for entry in entries:
+                    if entry.source_id in seen:
+                        continue
                     if entry.source_id in encountered:
                         continue
                     encountered.add(entry.source_id)
@@ -174,20 +199,31 @@ class DiscoveryCollector(CollectorBase):
                     if entry.source_id in known_ids and entry.source_id not in refresh_ids:
                         continue
                     if not is_junior_title(entry.title, str(entry.metadata.get("employment_type") or "")):
+                        self.exclusions["no_junior_or_role_signal"]=self.exclusions.get("no_junior_or_role_signal",0)+1
                         continue
                     probe = SourceItem(source=self.source, source_id=entry.source_id, source_url=entry.url,
                                        company_raw=entry.company, title_raw=entry.title,
                                        discovered_at=datetime.now(timezone.utc), raw_metadata=entry.metadata)
                     category = inferred_category(probe)
+                    if category is None and self.settings.career_v3:
+                        from app.pipeline.candidates import matches
+                        # Keep adjacent roles for detail assessment without asserting a finance industry.
+                        if matches("Business & Strategy",entry.title) or re.search("투자팀|심사역|리서치|전략실",entry.title):
+                            category = "Finance"
+                            entry.metadata["industry_unknown"] = True
                     if category is None:
+                        self.exclusions["industry_unknown"]=self.exclusions.get("industry_unknown",0)+1
                         continue
+                    entry.metadata["keyword_query"] = keyword
                     entry.metadata["category"] = category
                     if self.detail_fetches >= max(1, self.settings.discovery_max_details):
                         # This keyword is only partially scanned. Retry it next run.
+                        self.resume[keyword] = {"page":page, "ids":sorted(seen),"first":self.first_ids.get(keyword)}
                         self._selected_count = keyword_index
                         self.first_ids.pop(keyword, None)
                         return results
                     try:
+                        seen.add(entry.source_id)
                         self.detail_fetches += 1
                         results.append(self.parse_detail(await self.get_text(entry.url), entry))
                     except Exception as error:  # list facts remain valuable; no fake detail fields

@@ -15,17 +15,12 @@ from app.utils.security import safe_exception
 from app.utils.text import clean_text
 
 
-TARGET_RE = re.compile(r"인턴|internship|(?<![A-Za-z])intern(?![A-Za-z])|어시스턴트|research assistant|(?<![A-Za-z])RA(?![A-Za-z])", re.I)
-EXPERIENCED_RE = re.compile(r"경력\s*[1-9]|[1-9]\s*년\s*이상|manager|engineer|senior", re.I)
 EXCLUDED_RE = re.compile(r"인재\s*풀|talent\s*pool|오디션|audition", re.I)
 
 
 def is_target_posting(title: str, summary: str = "") -> bool:
-    text = clean_text(f"{title} {summary}")
-    if EXCLUDED_RE.search(text) or not TARGET_RE.search(text):
-        return False
-    explicit_intern = re.search(r"인턴|internship|(?<![A-Za-z])intern(?![A-Za-z])", text, re.I)
-    return bool(explicit_intern or not EXPERIENCED_RE.search(text))
+    from app.pipeline.candidates import candidate
+    return candidate(title, summary)
 
 
 def _date_from_text(text: str, label: str) -> date | None:
@@ -89,6 +84,7 @@ class CompanyCollector(CollectorBase):
 
     def __init__(self, settings, client=None, companies: list[dict] | None = None) -> None:
         super().__init__(settings, client)
+        self.detail_fetches = self.postings_scanned = self.pages_scanned = 0
         self.companies = companies or official_content_companies(settings.project_root)
 
     async def _item_from_detail(
@@ -96,6 +92,7 @@ class CompanyCollector(CollectorBase):
         *, application_start: datetime | None = None, deadline: datetime | None = None,
         employment_type: str | None = None, department: str | None = None,
     ) -> SourceItem:
+        self.detail_fetches += 1
         html = await self.get_detail_text(url)
         soup, text = _detail_text(html)
         actual_title = _title_from_detail(soup, title)
@@ -115,8 +112,8 @@ class CompanyCollector(CollectorBase):
                 break
         location = _field(text, "근무지", ("직무", "담당", "지원", "공유", "마감", "고용형태"))
         employment = employment_type or _field(text, "고용형태", ("근무지", "직무", "담당", "지원", "마감"))
-        start_date = _date_from_text(text, r"(?:인턴십\s*)?시작일")
-        end_date = _date_from_text(text, r"(?:인턴십\s*)?종료일")
+        start_date = _date_from_text(text, r"(?:인턴십|근무|입사)\s*시작일")
+        end_date = _date_from_text(text, r"(?:인턴십|근무|계약)\s*종료일")
         if deadline is None:
             deadline_match = re.search(r"마감(?:기한)?[^\d]{0,20}(20\d{2})[년.\-/\s]+(\d{1,2})[월.\-/\s]+(\d{1,2})", text)
             if deadline_match:
@@ -151,12 +148,15 @@ class CompanyCollector(CollectorBase):
             if page_ids in seen_pages and page_ids:
                 raise StructuralDriftError(f"{company['id']}: repeated list page")
             seen_pages.add(page_ids)
+            self.pages_scanned += 1
+            self.postings_scanned += len(rows)
             for row in rows:
                 posting_id = str(row.get("annoId") or "").strip()
                 title = clean_text(row.get("annoSubject"))
                 summary = clean_text(" ".join(str(row.get(key) or "") for key in ("entTypeCdNm", "empTypeCdNm", "classCdNm", "subJobCdNm")))
                 source_id = f"{company['id']}:{posting_id}"
                 if not posting_id or not title or not is_target_posting(title, summary):
+                    self.exclusions["missing_id_or_non_candidate"] = self.exclusions.get("missing_id_or_non_candidate",0)+1
                     continue
                 if source_id in known_ids and source_id not in refresh_ids:
                     continue
@@ -187,13 +187,19 @@ class CompanyCollector(CollectorBase):
         html = await self.get_text(company["official_url"])
         soup = self.soup(html)
         links: dict[str, tuple[str, str]] = {}
+        self.pages_scanned += 1
         opening_link_seen = False
         for anchor in soup.select("a[href]"):
             href = str(anchor.get("href") or "")
             match = re.search(r"/o/(\d+)", href)
             summary = clean_text(anchor.get_text(" ", strip=True))
             opening_link_seen = opening_link_seen or bool(match)
-            if match and is_target_posting(summary, summary):
+            if match:
+                self.postings_scanned += 1
+                if not is_target_posting(summary, summary):
+                    self.exclusions["non_candidate"] = self.exclusions.get("non_candidate",0)+1
+                    continue
+            if match:
                 links[match.group(1)] = (urljoin(company["official_url"], href), summary)
         if not opening_link_seen and "__NEXT_DATA__" not in html:
             raise StructuralDriftError(f"{company['id']}: no structured page or opening links")

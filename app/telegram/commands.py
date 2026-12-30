@@ -8,10 +8,11 @@ from app.utils.clock import today
 from app.utils.dates import days_until
 
 
-LIST_COMMANDS = {"/today", "/intern", "/junior", "/content", "/saved", "/deadline"}
+LIST_COMMANDS = {"/future", "/today", "/intern", "/junior", "/content", "/saved", "/deadline"}
 HELP_TEXT = """사용할 수 있는 명령어
 
 /status - 봇과 공고 현황
+/future - 미래 참고용 고적합 공고
 /today - 오늘 등록된 공고
 /intern - 인턴·트레이니 공고
 /junior - 주니어·신입 공고
@@ -23,10 +24,12 @@ HELP_TEXT = """사용할 수 있는 명령어
 
 def select_entries(command: str, entries: list[IndexEntry], *, timezone_name: str = "Asia/Seoul") -> list[IndexEntry]:
     active = [entry for entry in entries if entry.status == "active"]
+    if command == "/future":
+        return [e for e in entries if e.priority in {"A","S"} and e.application_status=="ineligible"]
     if command == "/intern":
         return [entry for entry in active if entry.seniority in {"Intern", "Trainee"}]
     if command == "/junior":
-        return [entry for entry in active if entry.seniority in {"Junior", "New Graduate"}]
+        return [entry for entry in active if entry.seniority in {"Junior", "Mixed", "New Graduate"}]
     if command == "/content":
         return [entry for entry in active if entry.category == "Content"]
     if command == "/saved":
@@ -47,7 +50,7 @@ def _status_text(entries: list[IndexEntry], health: str) -> str:
 
 {status_icon} 시스템: {health}
 📋 활성 공고: {len(active)}개
-🔥 A: {priorities['A']}개 · ⭐ B: {priorities['B']}개
+💎 S: {priorities['S']}개 · 🔥 A: {priorities['A']}개 · ⭐ B: {priorities['B']}개
 ⭐ 관심: {user_statuses['interested']}개
 📝 지원예정: {user_statuses['will_apply']}개
 
@@ -65,6 +68,7 @@ def _deadline_text(entry: IndexEntry) -> str:
 
 def _list_message(command: str, entries: list[IndexEntry], *, limit: int = 8) -> tuple[str, dict | None]:
     labels = {
+        "/future":"미래 참고용",
         "/today": "오늘 등록된 공고",
         "/intern": "인턴·트레이니 공고",
         "/junior": "주니어·신입 공고",
@@ -80,7 +84,7 @@ def _list_message(command: str, entries: list[IndexEntry], *, limit: int = 8) ->
     blocks = []
     buttons = []
     for number, entry in enumerate(shown, start=1):
-        icon = "🔥" if entry.priority == "A" else "⭐" if entry.priority == "B" else "▫️"
+        icon = "💎 S" if entry.priority=="S" else "🔥" if entry.priority == "A" else "⭐" if entry.priority == "B" else "▫️"
         company = entry.company or "회사 미상"
         blocks.append(
             f"{icon} {number}. {company}\n"

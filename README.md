@@ -347,3 +347,39 @@ notes before upgrading to schema v2. Migration preserves IDs, paths, user notes
 and existing notification keys. Backfill with `radar events collect --backfill`
 before enabling normal alerts. Keep `EVENT_COVERAGE_ENABLED=false` to disable
 new collectors/search/Watch notifications; accumulated notes remain readable.
+
+## Career V3 운영 안내
+
+[검증 보고서와 20건 비교](V3_REPORT.md)에서 기존 점수와 재평가 결과, 회사별 근거, 일일 호출 추정을 확인할 수 있다.
+
+Railway의 기존 Dockerfile, 실행 명령, Git과 Telegram 설정을 유지한다. V3는 CAREER_V3=true로 선택한다. 기본값 false는 기존 점수와 API 순환을 사용한다. 공통 필터와 명칭 정규화, 신입과 마감 판정 수정은 두 모드에 모두 적용된다. 기존 공고 재평가는 자동으로 실행되지 않는다. V3에서는 기존 OpenAI 키가 있어도 CAREER_LLM=true를 별도로 지정하지 않으면 규칙만 사용한다. dry-run에서는 검토 API를 호출하지 않는다.
+
+### 격리 검증
+
+기존 Vault의 복사본을 사용한다. DRY_RUN은 Git과 Telegram의 실제 발송을 차단하지만 로컬 파일 쓰기는 가능하다. 복사본 루트 아래 Career/Recruiting_Radar/Jobs가 있어야 한다. 아래는 PowerShell 예시다.
+
+~~~powershell
+$env:DRY_RUN='true'
+$env:CAREER_V3='true'
+$env:CAREER_LLM='false'
+$env:DRY_RUN_VAULT_ROOT='.runtime/v3-preview'
+python -m app.cli audit-coverage
+python -m app.cli source-health
+python -m app.cli audit-filters
+python -m app.cli keyword-performance
+python -m app.cli preview-ranking
+python -m app.cli explain-job JOB_ID
+python -m app.cli reevaluate-fit
+~~~
+
+검토 후 복사본에만 python -m app.cli reevaluate-fit --apply 를 실행하고 같은 명령에서 --apply를 빼서 changed가 0인지 확인한다. V3에서 --notify를 함께 쓰면 거부한다. 기존 사용자 기록과 수신 이력을 유지하며 재평가한 상태의 fingerprint를 별도로 보관한다. 이후 중요한 변경이 있으면 다시 알릴 수 있다. 기존 점수 체계로 저장한 공고가 V3로 처음 갱신될 때도 발송을 억제한다. 사람인 신규 키워드의 최초 14일 소급 검색은 게시 시각이 확인된 24시간 이전 기록을 무알림 저장한다. 게시일이 없으면 오래된 공고라고 단정하지 않는다.
+
+### 설정과 운영
+
+- 개인 설정은 Git에서 제외되는 config/career_profile.local.yaml에 저장한다. Railway에서는 CAREER_GRADUATION_MONTH로 졸업 예정 월을 지정한다. 값이 비어 있으면 졸업 시점 조건을 확인 대상으로 표시한다. availability는 시작일과 종료일의 쌍을 여러 개 넣는 목록이다. 예시는 [['YYYY-MM-DD','YYYY-MM-DD']]이며 기본값은 빈 목록이다. 확정된 근무일 전체가 한 구간 안에 들어갈 때 fits로 표기한다.
+- config/career_scoring.yaml은 직무 기본점과 보정, 등급 경계를 관리한다. config/classification_terms.yaml은 분류와 후보 선별 어휘, config/search_keywords.yaml은 검색 예산과 주기를 관리한다. 회사 등록은 config/company_watchlist.yaml과 기존 공식 수집기용 config/content_watchlist.yaml에서 관리한다. 설정 변경 후 재시작한다.
+- ENABLED_SOURCES는 기존 값을 보존한다. 기업 공식·링커리어·사람인을 쓰려면 company, linkareer, saramin이 포함되고 사람인 키가 있어야 한다. JobKorea는 별도 라이선스 없이 활성화하지 않는다. 공식 목록과 외부 검색은 기존 robots 검사 및 페이지 상한을 유지한다.
+- 2시간마다 사람인 검색어 8+3개, 보조 검색은 소스별 기본 2개와 상세 8건이다. 사람인은 API 응답을 사용하며 별도 상세 페이지를 자동 크롤링하지 않는다. 소스별 수치와 최근 실행은 _System/career_metrics.json, 검색어별 진행과 사용량은 api_usage.json, 웹 검색 재개는 discovery_state.json에 저장한다. 중복률은 분류 처리 수 중 기존 ID 병합 수의 비율이다.
+- S/A는 자격 미확인이어도 발송하며 확인 항목을 함께 보여준다. 명시적 제한, 마감, 관심 없음, 직무 무관은 제외한다. B는 digest 대상이다. /future는 지원할 수 없는 고적합 공고를 조회한다. 지원 완료와 직무 무관 버튼은 사용자 상태와 이력을 변경한다. 점수 가중치는 자동 변경하지 않는다.
+- 배포 전 CI와 복사본 재평가를 마친 후 Railway에 같은 서비스로 배포한다. 실제 적용 시 스케줄러와 중복 작업을 멈추고 Vault의 기준 커밋을 기록한다. 운영 재평가가 필요할 때만 승인된 환경에서 V3와 --apply를 사용한다. DRY_RUN=false에서 적용하면 기존 CLI가 Git 동기화까지 수행한다. 상태·중복·S/A 근거를 검토한 뒤 기존 스케줄러를 재개한다.
+- 롤백은 먼저 스케줄러를 멈추고 CAREER_V3=false, CAREER_LLM=false로 되돌린다. 기존 S/Mixed 기록은 플래그로 변환되지 않는다. 전체 코드 롤백 전 적용 커밋의 변경을 별도 checkout에서 되돌리거나 _System/Migration_Backups/career-v3의 최초 백업에서 분류 필드만 복구한다. 그 사이 새로 작성된 메모·이력·출처·발송 상태를 덮어쓰지 않는다. 신규 S/Mixed도 구버전 호환 여부를 확인하고 python -m app.cli rebuild-index로 뷰를 재생성한 뒤 이전 Railway 배포로 복귀한다.

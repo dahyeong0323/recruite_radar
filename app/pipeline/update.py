@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 
 from app.config import Settings
+from app.models import CareerFields
 from app.models import IndexEntry, RunMetrics, SourceItem
 from app.pipeline.classify import classify_item
 from app.pipeline.dedupe import DedupeDecision, canonical_id, decide, semantic_duplicate_judge
@@ -85,7 +86,17 @@ class IngestionPipeline:
                     )
                     metrics.duplicates_merged += 1 if decision.action == "merge" else 0
                     metrics.canonical_jobs_updated += 1
+                query = item.raw_metadata.get("keyword_query")
+                if query:
+                    row = metrics.keyword_results.setdefault(query,dict(new=0,valid=0,top=0,merged=0,processed=0))
+                    row["processed"] += 1
+                    row["merged"] += int(decision.action=="merge")
+                    row["new"] += int(decision.action=="create")
+                    row["valid"] += int(classification.seniority not in {"Experienced","Senior"} and classification.primary_function not in {"Other",None})
+                    row["top"] += int(classification.priority in {"S","A"})
                 entry = IndexEntry(
+                    **{key: metadata[key] for key in CareerFields.model_fields if key in metadata},
+                    suppressed_fingerprint=metadata.get("suppressed_fingerprint"),
                     id=str(metadata["id"]), file_path=path.relative_to(self.settings.vault_root).as_posix(),
                     source_ids=metadata.get("source_ids") or {}, source_id_history=metadata.get("source_id_history") or {},
                     detail_complete=bool(metadata.get("detail_complete", True)), fingerprint=str(metadata.get("fingerprint") or ""),
@@ -103,6 +114,8 @@ class IngestionPipeline:
                     posted_at=metadata.get("posted_at"), updated_at=metadata.get("last_checked_at"),
                     start_date=metadata.get("start_date"), end_date=metadata.get("end_date"),
                     internship_duration=metadata.get("internship_duration"),
+                    application_status=metadata.get("application_status"),
+                    job_fit_score=metadata.get("job_fit_score"),
                     student_eligible=metadata.get("student_eligible"),
                     graduation_requirement=metadata.get("graduation_requirement"),
                     summer_fit=str(metadata.get("summer_fit") or "UNKNOWN"),

@@ -10,7 +10,7 @@ from app.vault.repository import GLOBAL_VAULT_LOCK
 from app.utils.clock import now
 
 
-VALID_STATUSES = {"unreviewed", "interested", "will_apply", "applied", "interview", "waiting", "rejected", "offer", "ignored", "withdrawn"}
+VALID_STATUSES = {"unreviewed", "interested", "will_apply", "applied", "interview", "waiting", "rejected", "offer", "unrelated", "ignored", "withdrawn"}
 
 
 def _set_user_status_unlocked(vault_root: Path, radar_root: Path, job_id: str, status: str) -> Path:

@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import json
 from datetime import datetime
 
@@ -104,7 +105,7 @@ def test_quota_increments_before_failed_http_attempt(settings):
         return httpx.Response(500, request=request)
 
     async def run():
-        configured = settings.model_copy(update={"http_retries": 0}) if hasattr(settings, "model_copy") else settings
+        configured = replace(settings, http_retries=1)  # with_retry counts total attempts
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         collector = SaraminCollector(configured, client=client, keywords=["VC"])
         async with collector:

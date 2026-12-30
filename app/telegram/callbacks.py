@@ -8,7 +8,7 @@ from app.vault.operation_lock import OperationInProgress, operation_lock
 from app.vault.status import set_user_status_async
 
 
-ACTION_STATUS = {"interest": "interested", "plan": "will_apply", "ignore": "ignored"}
+ACTION_STATUS = {"applied": "applied", "unrelated": "unrelated", "interest": "interested", "plan": "will_apply", "ignore": "ignored"}
 
 
 async def handle_callback(settings: Settings, telegram: TelegramClient, query: dict) -> None:

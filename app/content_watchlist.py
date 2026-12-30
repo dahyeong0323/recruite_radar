@@ -39,7 +39,7 @@ def official_content_companies(project_root: str | Path | None = None) -> list[d
 def content_company_for(name: str | None, project_root: str | Path | None = None) -> dict[str, Any] | None:
     def normalized(value: str) -> str:
         value = value.casefold()
-        value = re.sub(r"\(주\)|주식회사|㈜|corp(?:oration)?|co\.?|inc\.?|ltd\.?", "", value)
+        value = re.sub(r"\(주\)|주식회사|㈜|(?<![a-z])(?:corp(?:oration)?|co|inc|ltd)\.?(?![a-z])", "", value)
         return re.sub(r"[^a-z0-9가-힣&]", "", value)
 
     needle = normalized(name or "")

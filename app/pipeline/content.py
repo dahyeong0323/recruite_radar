@@ -66,6 +66,9 @@ def _duration(text: str, item: SourceItem) -> tuple[str | None, int | None, int 
     weeks = re.search(r"(\d+)\s*[~～-]\s*(\d+)\s*주", without_probation)
     if weeks:
         return weeks.group(0), int(weeks.group(1)), int(weeks.group(2))
+    single = re.search(r"(?:최소\s*)?(\d+)\s*주(?:간|\s*근무|\s*이상|$)", without_probation)
+    if single:
+        return single[0],int(single[1]),int(single[1])
     if item.start_date and item.end_date and item.end_date >= item.start_date:
         value = max(1, ((item.end_date - item.start_date).days + 6) // 7)
         return f"{item.start_date.isoformat()} ~ {item.end_date.isoformat()}", value, value
@@ -95,7 +98,7 @@ def _summer_fit(item: SourceItem, eligible: bool | None, min_weeks: int | None, 
     if min_weeks is not None and min_weeks >= 16:
         return "LOW", f"최소 근무기간이 약 {min_weeks}주"
     if item.start_date and item.end_date:
-        in_summer = item.start_date.month >= 6 and item.end_date.month <= 9
+        in_summer = item.start_date.year == item.end_date.year and item.start_date <= item.end_date and item.start_date.month >= 6 and item.end_date.month <= 9
         if max_weeks is not None and max_weeks <= 13 and in_summer:
             return "HIGH", "3개월 이하이며 6~9월 안에 종료 가능"
         if not in_summer:
@@ -138,6 +141,8 @@ def classify_content(item: SourceItem) -> ClassificationResult:
     duration, min_weeks, max_weeks = _duration(item.body_text, item)
     summer_fit, summer_reason = _summer_fit(item, eligible, min_weeks, max_weeks)
     seniority = "Intern" if re.search(r"인턴|internship|\bintern\b", text, re.I) else "Trainee" if re.search(r"assistant|어시스턴트|\bRA\b", title, re.I) else "Unknown"
+    if seniority == "Unknown" and re.search(r"신입|new graduate", title, re.I):
+        seniority = "New Graduate"
     role_family = {
         "Investment / Corporate Development": "Investment",
         "Market Research / Insights": "Research",

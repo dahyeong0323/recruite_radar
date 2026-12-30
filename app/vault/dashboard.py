@@ -19,14 +19,14 @@ def _table(entries: list[IndexEntry], limit: int = 25) -> str:
     for entry in entries[:limit]:
         remaining = days_until(entry.deadline)
         deadline = f"D-{remaining}" if remaining is not None and remaining >= 0 else "마감/미상" if remaining is None else f"D+{-remaining}"
-        icon = "🔥" if entry.priority == "A" else "⭐" if entry.priority == "B" else ""
+        icon = "💎 S" if entry.priority=="S" else "🔥" if entry.priority == "A" else "⭐" if entry.priority == "B" else ""
         rows.append(f"| {icon} | {_link(entry)} | {entry.title} | {entry.content_subcategory or entry.sector} | {deadline} | {entry.relevance_score} | {entry.user_status} |")
     return "\n".join(rows)
 
 
 def render_dashboard(entries: list[IndexEntry]) -> str:
     active = [entry for entry in entries if entry.status == "active"]
-    a_jobs = [entry for entry in active if entry.priority == "A"]
+    a_jobs = [entry for entry in active if entry.priority == "A" and entry.application_status!="ineligible"]
     b_jobs = [entry for entry in active if entry.priority == "B"]
     urgent = [entry for entry in active if (days_until(entry.deadline) is not None and 0 <= days_until(entry.deadline) <= 7)]
     finance_active = [entry for entry in active if entry.category == "Finance"]
@@ -47,6 +47,10 @@ def render_dashboard(entries: list[IndexEntry]) -> str:
 - System health: [[_System/Health]]
 - Machine index: [[_System/index.json]]
 
+## S · 최우선
+
+{_table([e for e in active if e.priority=="S" and e.application_status!="ineligible"])}
+
 ## Active A Jobs ({len(a_jobs)})
 
 {_table(a_jobs)}
@@ -65,7 +69,7 @@ def render_dashboard(entries: list[IndexEntry]) -> str:
 
 ## New Junior Jobs
 
-{_table([entry for entry in active if entry.seniority in {'Junior', 'New Graduate'}])}
+{_table([entry for entry in active if entry.seniority in {'Junior', 'Mixed', 'New Graduate'}])}
 
 ## Active Content Jobs ({len(content_active)})
 
@@ -110,6 +114,7 @@ def render_dashboard(entries: list[IndexEntry]) -> str:
 - [[06_Content]]
 - [[07_Beauty_Consumer]]
 - [[08_Gaming_Consumer_Internet]]
+- [[09_Future]]
 """
 
 
@@ -121,8 +126,9 @@ def write_dashboards(radar_root: Path, entries: list[IndexEntry]) -> None:
     atomic_write_text(radar_root / "00_Dashboard.md", render_dashboard(entries))
     active = [entry for entry in entries if entry.status == "active"]
     views = {
+        "09_Future.md": [e for e in entries if e.priority in {"A","S"} and e.application_status=="ineligible"],
         "01_Internships.md": [entry for entry in active if entry.seniority in {"Intern", "Trainee"}],
-        "02_Junior.md": [entry for entry in active if entry.seniority in {"Junior", "New Graduate"}],
+        "02_Junior.md": [entry for entry in active if entry.seniority in {"Junior", "Mixed", "New Graduate"}],
         "03_Interested.md": [entry for entry in entries if entry.user_status == "interested"],
         "04_Will_Apply.md": [entry for entry in entries if entry.user_status == "will_apply"],
         "05_Applied.md": [entry for entry in entries if entry.user_status == "applied"],

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from app.keyword_plan import tiers, due
+from app.pipeline.candidates import config
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +42,11 @@ class ApiUsageLedger:
             return {"days": {}, "keyword_cursor": 0}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {"days": {}, "keyword_cursor": 0}
-        except (OSError, json.JSONDecodeError):
-            return {"days": {}, "keyword_cursor": 0}
+            if not isinstance(data,dict) or not isinstance(data.get("days"),dict):
+                raise CollectorError("invalid Saramin quota ledger")
+            return data
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CollectorError("unreadable Saramin quota ledger") from exc
 
     def reserve(self) -> int:
         """Persist a quota reservation immediately before an HTTP attempt."""
@@ -152,6 +156,35 @@ class SaraminCollector(CollectorBase):
             limit=settings.saramin_daily_limit,
         )
 
+        self.reserve_attempt = self.ledger.reserve
+        self.planned = settings.career_v3 and keywords is None
+        self.pages_scanned = self.postings_scanned = self.detail_fetches = 0
+        self.progress = []
+        self.attempts = {}
+        if self.planned:
+            self.levels = tiers([*self.keywords,*self.content_keywords])
+            self.ledger.limit = min(470,settings.saramin_daily_limit)
+            self.ledger.limit -= min(self.ledger.limit//10,config("search_keywords")["reserve"])
+            self.reserve_attempt = self._reserve
+
+    def _reserve(self):
+        if self.remaining <= 0:
+            raise SaraminQuotaExceeded("per-run budget exhausted")
+        self.remaining -= 1
+        self.ledger.reserve()
+
+    def commit_cursor(self):
+        # A failed batch or Git write leaves all old query windows replayable.
+        if not self.planned:
+            return
+        for key,stream,state,complete in self.progress:
+            self.ledger.save_query_progress(key,stream,state,complete=complete)
+        with _USAGE_LOCK:
+            data = self.ledger._read()
+            for key,row in self.attempts.items():
+                data.setdefault("schedule",{}).setdefault(key,{}).update(row)
+            atomic_write_text(self.ledger.path,json.dumps(data,ensure_ascii=False,indent=2))
+
     @staticmethod
     def _job_list(payload: dict) -> list[dict]:
         root = payload.get("job-search", payload)
@@ -182,7 +215,9 @@ class SaraminCollector(CollectorBase):
         ]
         raw_company = clean_text(_dig(company, "detail", "name") or company.get("name")) or None
         content_company = content_company_for(raw_company, self.settings.project_root)
-        if content_company and not is_target_posting(title, f"{job_type} {experience}"):
+        if (content_company or self.planned) and not is_target_posting(title, f"{job_type} {experience}") and (
+            not self.planned or not is_target_posting(title, clean_text(_dig(position,"job-code","name"))+" "+experience)
+        ):
             return None
         return SourceItem(
             source="saramin", source_id=job_id, source_url=url,
@@ -197,7 +232,7 @@ class SaraminCollector(CollectorBase):
             raw_metadata={
                 "keyword_query": keyword, "api_job": job, "location": location,
                 "employment_type": job_type or None, "experience_level": experience or None,
-                "category": "Content" if content_company else "Finance",
+                **({"category": "Content"} if content_company else {}),
                 "company_id": content_company.get("id") if content_company else None,
                 "official_source": False,
             },
@@ -230,7 +265,6 @@ class SaraminCollector(CollectorBase):
                 params[filter_name] = filter_value
             if filter_name and filter_max:
                 params[filter_name.replace("_min", "_max")] = filter_max
-            self.ledger.reserve()
             payload = await self.get_json(self.api_url, params=params)
             error_payload = payload.get("result") if isinstance(payload.get("result"), dict) else payload
             if error_payload.get("code") not in (None, "", 0, "0"):
@@ -238,13 +272,20 @@ class SaraminCollector(CollectorBase):
             if "job-search" not in payload and "jobs" not in payload:
                 raise CollectorError("Saramin response did not contain a jobs result")
             jobs = self._job_list(payload)
+            self.pages_scanned += 1
+            self.postings_scanned += len(jobs)
+            self.query_counts[keyword] = self.query_counts.get(keyword,0)+len(jobs)
             if not jobs:
                 return True, page_index + 1
             scanned += len(jobs)
             for job in jobs:
                 item = self._source_item(job, keyword)
+                if not item:
+                    self.exclusions["malformed_or_non_candidate"] = self.exclusions.get("malformed_or_non_candidate",0)+1
                 if item and (filter_name == "updated_min" or item.source_id not in known_ids or item.source_id in refresh_ids):
-                    results[item.source_id] = item
+                    if self.planned and item.posted_at and not self.ledger_baseline.get(keyword) and item.posted_at.timestamp() < (datetime.now(timezone.utc)-timedelta(hours=config("search_keywords")["initial_alert_hours"])).timestamp():
+                        item.raw_metadata["historical"] = True
+                    results.setdefault(item.source_id,item)
             total = self._total(payload)
             if total is not None and (page_index + 1) * 100 >= total:
                 return True, page_index + 1
@@ -260,22 +301,47 @@ class SaraminCollector(CollectorBase):
             raise CollectorError("SARAMIN_ACCESS_KEY is not configured")
         known_ids, refresh_ids = known_ids or set(), refresh_ids or set()
         results: dict[str, SourceItem] = {}
-        self.ledger.initialize_watermarks(
-            self.keywords, {"published_min": published_min, "updated_min": updated_min}
-        )
-        streams = [("published_min", published_min), ("updated_min", updated_min)] if published_min and updated_min else [
-            ("published_min", published_min) if published_min else ("updated_min", updated_min) if updated_min else ("published_min", None)
-        ]
         successful_queries = 0
-        finance_keywords = self.ledger.keyword_window(self.keywords, self.settings.saramin_keywords_per_run)
-        content_keywords = self.ledger.keyword_window(
-            self.content_keywords, self.settings.saramin_content_keywords_per_run,
-            cursor_key="content_keyword_cursor",
-        ) if self.content_keywords else []
-        keywords = list(dict.fromkeys([*finance_keywords, *content_keywords]))
-        for filter_name, filter_value in streams:
-            stream_name = filter_name
-            for keyword in keywords:
+        if self.planned:
+            current = datetime.now(timezone.utc)
+            initial = (current-timedelta(days=config("search_keywords")["backfill_days"])).isoformat()
+            streams = [("published_min",initial),("updated_min",initial)]
+            self.ledger.initialize_watermarks(list(self.levels),dict(streams))
+            data = self.ledger._read()
+            total = self.ledger.limit
+            self.ledger_baseline = {k:v["success"] for k,v in data.get("schedule",{}).items() if v.get("success")}
+            used = data["days"].get(today(self.settings.timezone).isoformat(),0)
+            self.remaining = min(max(0,total-used),max(2,total//12))
+            size = self.settings.saramin_keywords_per_run+self.settings.saramin_content_keywords_per_run
+            keywords = due(self.levels,data.get("schedule",{}),min(size,self.remaining//2),current)
+            if self.remaining<2:
+                raise SaraminQuotaExceeded("daily safety reserve reached")
+            stamp = current.isoformat()
+            if not keywords:
+                return []
+        else:
+            self.ledger.initialize_watermarks(
+                [*self.keywords, *self.content_keywords], {"published_min": published_min, "updated_min": updated_min}
+            )
+            streams = [("published_min", published_min), ("updated_min", updated_min)] if published_min and updated_min else [
+                ("published_min", published_min) if published_min else ("updated_min", updated_min) if updated_min else ("published_min", None)
+            ]
+            successful_queries = 0
+            finance_keywords = self.ledger.keyword_window(self.keywords, self.settings.saramin_keywords_per_run)
+            content_keywords = self.ledger.keyword_window(
+                self.content_keywords, self.settings.saramin_content_keywords_per_run,
+                cursor_key="content_keyword_cursor",
+            ) if self.content_keywords else []
+            keywords = list(dict.fromkeys([*finance_keywords, *content_keywords]))
+        for keyword in keywords:
+            all_complete = True
+            for filter_name, filter_value in streams:
+                if self.planned:
+                    if not self.remaining:
+                        all_complete = False
+                        break
+                    self.attempts[keyword] = {"attempt":stamp}
+                stream_name = filter_name
                 query = self.ledger.query_state(keyword, stream_name, filter_value)
                 try:
                     complete, next_page = await self._collect_stream(
@@ -284,12 +350,20 @@ class SaraminCollector(CollectorBase):
                         known_ids=known_ids, refresh_ids=refresh_ids, results=results,
                     )
                     query["page"] = next_page
-                    self.ledger.save_query_progress(keyword, stream_name, query, complete=complete)
+                    if self.planned:
+                        self.progress.append((keyword,stream_name,query,complete))
+                    else:
+                        self.ledger.save_query_progress(keyword, stream_name, query, complete=complete)
                     successful_queries += 1
                     if not complete:
+                        all_complete = False
+                    if not complete and not self.planned:
                         self.errors.append(f"saramin {stream_name}:{keyword}: result set continues at page {next_page}")
                 except Exception as error:
+                    all_complete = False
                     self.errors.append(safe_exception(f"saramin {stream_name}:{keyword}", error, self.settings.secrets))
+            if self.planned and all_complete:
+                self.attempts[keyword]["success"] = stamp
         if successful_queries == 0 and self.errors:
             raise CollectorError("all Saramin query streams failed")
         return list(results.values())

@@ -1,0 +1,706 @@
+- canonical_name: 미시간벤처캐피탈
+  aliases:
+  - Michigan Venture Capital
+  industry_tags:
+  - Finance
+  - Content
+  employer_type: VC
+  career_track:
+  - T1
+  - T2
+  priority: 0
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 미시간벤처캐피탈
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://michiganvc.net/
+- canonical_name: 캐피탈원
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 캐피탈원
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: 쏠레어파트너스
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 쏠레어파트너스
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: 컴퍼니케이파트너스
+  aliases:
+  - Company K Partners
+  - Company K Partners Limited
+  industry_tags:
+  - Finance
+  employer_type: VC
+  career_track:
+  - T2
+  priority: 0
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 컴퍼니케이파트너스
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/03/20/001246/20260320004596/11011.htm
+- canonical_name: SV인베스트먼트
+  aliases:
+  - SV Investment
+  industry_tags:
+  - Finance
+  employer_type: VC
+  career_track:
+  - T2
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - SV인베스트먼트
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/common/companysummary.do?method=searchCompanySummary&strIsurCd=28908
+- canonical_name: 한국투자파트너스
+  aliases:
+  - Korea Investment Partners
+  industry_tags:
+  - Finance
+  employer_type: VC
+  career_track:
+  - T2
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 한국투자파트너스
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://partners.koreainvestment.com/about
+- canonical_name: 대성창업투자
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: VC
+  career_track:
+  - T2
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 대성창업투자
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/03/20/000910/20260320003533/11011.htm
+- canonical_name: CJ인베스트먼트
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - CJ인베스트먼트
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: 카카오벤처스
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: VC
+  career_track:
+  - T2
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 카카오벤처스
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.kakaoventures.co.kr/
+- canonical_name: 스마일게이트인베스트먼트
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: VC
+  career_track:
+  - T2
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 스마일게이트인베스트먼트
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.smilegateinvestment.com/ko/company.html
+- canonical_name: GC파트너스
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - GC파트너스
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: 우리벤처파트너스
+  aliases:
+  - Woori Venture Partners
+  industry_tags:
+  - Finance
+  employer_type: VC
+  career_track:
+  - T2
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 우리벤처파트너스
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.ktbnetwork.com/home/en/main/main.do
+- canonical_name: MOst267
+  aliases:
+  - 모스트267
+  industry_tags:
+  - Content
+  employer_type: Studio
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - MOst267
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.most267.co.kr/
+- canonical_name: 영화사 집
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 영화사 집
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: 바른손이앤에이
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: Film
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 바른손이앤에이
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.barunsonena.com/contents/27
+- canonical_name: 에이스토리
+  aliases:
+  - ASTORY
+  industry_tags:
+  - Content
+  employer_type: Studio
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 에이스토리
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2025/08/14/002283/20250814006959/11012.htm
+- canonical_name: 아티스트스튜디오
+  aliases:
+  - 래몽래인
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 아티스트스튜디오
+  - 래몽래인
+  verification_status: pending
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2024/11/18/000537/20241118001333/70765.htm
+- canonical_name: 팬엔터테인먼트
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: Studio
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: https://www.thepan.co.kr/about/recruit.php
+  collection_method: saramin
+  fallback_queries:
+  - 팬엔터테인먼트
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.thepan.co.kr/about/recruit.php
+- canonical_name: 삼화네트웍스
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: Studio
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 삼화네트웍스
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.shnetworks.co.kr/
+- canonical_name: 키이스트
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 키이스트
+  verification_status: pending
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/03/16/002037/20260316005885/11011.htm
+- canonical_name: 플러스엠 엔터테인먼트
+  aliases:
+  - Plus M 엔터테인먼트
+  industry_tags:
+  - Content
+  employer_type: Film Distributor
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 플러스엠 엔터테인먼트
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/03/18/002167/20260318010097/11011.htm
+- canonical_name: 메가박스중앙
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 메가박스중앙
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: CJ CGV
+  aliases:
+  - 씨제이씨지브이
+  industry_tags:
+  - Content
+  employer_type: Cinema
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - CJ CGV
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/03/18/001530/20260318007085/11011.htm
+- canonical_name: 넥스트엔터테인먼트월드
+  aliases:
+  - NEW
+  industry_tags:
+  - Content
+  employer_type: Film Distributor
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 넥스트엔터테인먼트월드
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/05/15/000680/20260515001433/11013.htm
+- canonical_name: 스튜디오앤뉴
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 스튜디오앤뉴
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: 키다리스튜디오
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: IP
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 키다리스튜디오
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/05/15/001096/20260515002363/11013.htm
+- canonical_name: 레진엔터테인먼트
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: IP
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 레진엔터테인먼트
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://about.lezhin.com/ko
+- canonical_name: 디앤씨미디어
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: IP
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: https://www.dncmedia.co.kr/39
+  collection_method: saramin
+  fallback_queries:
+  - 디앤씨미디어
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.dncmedia.co.kr/39
+- canonical_name: 미스터블루
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: IP
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 미스터블루
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/03/04/000684/20260304001577/00591.htm
+- canonical_name: 대원미디어
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: IP
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: https://daewonmedia.com/daewon-media/employment
+  collection_method: saramin
+  fallback_queries:
+  - 대원미디어
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://daewonmedia.com/daewon-media/employment
+- canonical_name: 재담미디어
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: IP
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: https://www.jaedam.com/career
+  collection_method: saramin
+  fallback_queries:
+  - 재담미디어
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.jaedam.com/career
+- canonical_name: 투유드림
+  aliases: []
+  industry_tags:
+  - Content
+  employer_type: IP
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: https://www.toyoudream.com/recruit/job
+  collection_method: saramin
+  fallback_queries:
+  - 투유드림
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.toyoudream.com/recruit/job
+- canonical_name: 크래프톤
+  aliases:
+  - KRAFTON
+  industry_tags:
+  - Gaming / Consumer Internet
+  employer_type: Gaming
+  career_track:
+  - T5
+  priority: 4
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 크래프톤
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/external/2026/05/15/002917/20260515006658/11011.htm
+- canonical_name: 위버스컴퍼니
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 위버스컴퍼니
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: 디어유
+  aliases:
+  - Dear U
+  industry_tags:
+  - Content
+  employer_type: Platform
+  career_track:
+  - T3
+  priority: 2
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 디어유
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kind.krx.co.kr/listinvstg/listinvstgcom.do?bizProcNo=20210121000131&method=searchListInvstgCorpDetail
+- canonical_name: 한앤컴퍼니
+  aliases: []
+  industry_tags: []
+  employer_type: null
+  career_track: []
+  priority: 3
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 한앤컴퍼니
+  verification_status: pending
+  last_verified_at: null
+  evidence_url: null
+- canonical_name: 미래에셋증권
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: Securities
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: https://career.miraeasset.com/job
+  collection_method: saramin
+  fallback_queries:
+  - 미래에셋증권
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://career.miraeasset.com/job
+- canonical_name: 삼일회계법인
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: Advisory
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 삼일회계법인
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.pwc.com/kr/ko/career/experienced/r251016.html
+- canonical_name: 삼정회계법인
+  aliases:
+  - 삼정KPMG
+  industry_tags:
+  - Finance
+  employer_type: Advisory
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: https://kpmg.com/kr/ko/careers.html
+  collection_method: saramin
+  fallback_queries:
+  - 삼정회계법인
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://kpmg.com/kr/ko/careers.html
+- canonical_name: 한영회계법인
+  aliases:
+  - EY한영
+  industry_tags:
+  - Finance
+  employer_type: Advisory
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 한영회계법인
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.ey.com/ko_kr/newsroom/2025/09/ey-korea-news-release-2025-09-18
+- canonical_name: 안진회계법인
+  aliases:
+  - 딜로이트 안진
+  industry_tags:
+  - Finance
+  employer_type: Advisory
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: null
+  collection_method: saramin
+  fallback_queries:
+  - 안진회계법인
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.deloitte.com/kr/ko/offices/korea-offices/deloitte-anjin-offices-seoul.html
+- canonical_name: 삼성자산운용
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: Asset Manager
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: https://www.samsungcareers.com/subsid/detail/EF0
+  collection_method: saramin
+  fallback_queries:
+  - 삼성자산운용
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.samsungcareers.com/subsid/detail/EF0
+- canonical_name: 한국신용평가
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: Rating
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: https://www.kisrating.com/aboutUs/recruit_model.do
+  collection_method: saramin
+  fallback_queries:
+  - 한국신용평가
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.kisrating.com/aboutUs/recruit_model.do
+- canonical_name: 한국벤처투자
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: LP
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: https://www.kvic.or.kr/kvic-notice/recruitment-notice
+  collection_method: saramin
+  fallback_queries:
+  - 한국벤처투자
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.kvic.or.kr/kvic-notice/recruitment-notice
+- canonical_name: 한국성장금융투자운용
+  aliases:
+  - 한국성장금융
+  industry_tags:
+  - Finance
+  employer_type: LP
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: https://www.kgrowth.or.kr/notice_view.asp?idx=995&page=1&str_type=4&tab=1
+  collection_method: saramin
+  fallback_queries:
+  - 한국성장금융투자운용
+  - 한국성장금융
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://www.kgrowth.or.kr/notice_view.asp?idx=995&page=1&str_type=4&tab=1
+- canonical_name: 한국산업은행
+  aliases:
+  - 산업은행
+  industry_tags:
+  - Finance
+  employer_type: Policy Bank
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: https://recruit.kdb.co.kr/RCBIBI00N00.act
+  collection_method: saramin
+  fallback_queries:
+  - 한국산업은행
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://recruit.kdb.co.kr/RCBIBI00N00.act
+- canonical_name: 한국수출입은행
+  aliases: []
+  industry_tags:
+  - Finance
+  employer_type: Policy Bank
+  career_track:
+  - T4
+  priority: 1
+  official_careers_url: https://recruit.koreaexim.go.kr/index
+  collection_method: saramin
+  fallback_queries:
+  - 한국수출입은행
+  verification_status: fallback
+  last_verified_at: '2026-12-30'
+  evidence_url: https://recruit.koreaexim.go.kr/index

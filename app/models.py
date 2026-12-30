@@ -34,6 +34,7 @@ Sector = Literal[
 Seniority = Literal[
     "Intern",
     "Trainee",
+    "Mixed",
     "New Graduate",
     "Junior",
     "Experienced",
@@ -57,7 +58,7 @@ RoleFamily = Literal[
     "Technology",
     "Other",
 ]
-Priority = Literal["A", "B", "C", "Archive"]
+Priority = Literal["S", "A", "B", "C", "Archive"]
 UserStatus = Literal[
     "unreviewed",
     "interested",
@@ -67,6 +68,7 @@ UserStatus = Literal[
     "waiting",
     "rejected",
     "offer",
+    "unrelated",
     "ignored",
     "withdrawn",
 ]
@@ -111,7 +113,36 @@ class SourceItem(BaseModel):
         return value
 
 
-class ClassificationResult(BaseModel):
+class CareerFields(BaseModel):
+    classification_version: str | None = None
+    industry_tags: list[str] = Field(default_factory=list)
+    employer_type: str | None = None
+    career_tracks: list[str] = Field(default_factory=list)
+    primary_function: str | None = None
+    secondary_functions: list[str] = Field(default_factory=list)
+    investment_exposure: bool = False
+    content_exposure: bool = False
+    employment_type: str | None = None
+    eligibility_status: str | None = None
+    career_fit_score: int | None = Field(None, ge=0, le=100)
+    application_score: int | None = Field(None, ge=0, le=100)
+    match_reasons: list[str] = Field(default_factory=list)
+    negative_reasons: list[str] = Field(default_factory=list)
+    evidence_lines: list[str] = Field(default_factory=list)
+    duty_lines: list[str] = Field(default_factory=list)
+    leave_eligible: bool | None = None
+    prospective_graduate: bool | None = None
+    graduates_only: bool | None = None
+    graduation_cutoff: str | None = None
+    weekly_days: int | None = None
+    recruitment_linked: bool | None = None
+    language_requirements: list[str] = Field(default_factory=list)
+    availability_fit: str = "unknown"
+    career_location: str | None = None
+    review_evidence: list[str] = Field(default_factory=list)
+
+
+class ClassificationResult(CareerFields):
     model_config = ConfigDict(extra="forbid")
 
     category: Category = "Finance"
@@ -160,7 +191,8 @@ class SourceState(BaseModel):
     blocked: bool = False
 
 
-class IndexEntry(BaseModel):
+class IndexEntry(CareerFields):
+    suppressed_fingerprint: str | None = None
     id: str
     file_path: str
     source_ids: dict[str, str | None] = Field(default_factory=dict)
@@ -201,6 +233,7 @@ class IndexEntry(BaseModel):
 
 
 class RunMetrics(BaseModel):
+    keyword_results: dict[str, dict[str,int]] = Field(default_factory=dict)
     run_id: str
     started_at: datetime
     finished_at: datetime | None = None

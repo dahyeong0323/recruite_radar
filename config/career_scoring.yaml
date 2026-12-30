@@ -1,0 +1,34 @@
+grades: {S: 90, A: 75, B: 55, C: 30, Archive: 0}
+industry_weights: {Beauty / Consumer: 0.65, Gaming / Consumer Internet: 0.85}
+bonuses:
+  '재무모델링|기업가치평가|financialmodel': 3
+  '투자심의|투심자료': 3
+  '시장조사|산업분석|시장분석': 2
+  '수익성분석|사업성분석': 3
+  '계약협상|판권협상': 3
+  '단순행정|사무보조|전화영업|업로드': -12
+europe: 4
+# function, base, track, regex against whitespace-normalized role evidence
+roles:
+  - [Investment & Distribution, 88, T1, '투자배급|투자제작']
+  - [Strategic Investment, 92, T1, '전략투자|strategicinvestment|corporatedevelopment']
+  - [Investment, 90, T2, '투자(심사|검토|본부|사업부|운용|팀|실행|분석|심의)|심사역|투자역|investmentanalyst|investmentteam|포트폴리오관리|portfoliomanagement|프로젝트투자|영화투자|콘텐츠투자|ip투자|문화펀드운용|영상투자']
+  - [IP Licensing, 85, T3, 'ip(사업|비즈니스)|라이[선센]싱|라이[선센]스|판권|저작권|contentlicensing|businessaffairs']
+  - [Acquisition, 85, T3, '콘텐츠(수급|구매|소싱)|contentacquisition']
+  - [Deal Advisory, 85, T4, 'm&a|인수합병|기업가치평가|dealadvisory|재무실사|재무자문|transactionservices|investmentbanking|구조화금융']
+  - [Research, 82, T4, 'equityresearch|valuation|주식리서치|리서치|기업분석|researchassistant']
+  - [Content Strategy, 83, T3, '전략실|서비스기획|사업전략|경영전략|콘텐츠전략|corporatestrategy|contentstrategy']
+  - [Business Development, 80, T3, '사업개발|글로벌사업|해외사업|글로벌파트너십|businessdevelopment|콘텐츠유통|해외배급|글로벌유통|음원유통|contentdistribution|신사업']
+  - [Asset Management, 78, T4, '대체투자|자산운용|펀드운용|운용역|퀀트운용|quant운용|인덱스운용|privatecredit|메자닌']
+  - [Planning, 75, T5, '경영기획|사업기획|전략기획|businessplanning|사업성분석|수익성분석']
+  - [Corporate Finance, 72, T4, '기업금융|신용평가|정책금융|출자사업|출자기관']
+  - [FP&A, 65, T5, 'fp&a|손익관리']
+  - [Market Research, 65, T5, '시장조사|산업분석|marketresearch|트렌드리서치']
+  - [Business Support, 55, T5, '사업지원|사업관리']
+  - [Marketing Strategy, 50, T5, '마케팅전략|마케팅기획|marketingstrategy']
+  - [Performance Marketing, 40, T6, '퍼포먼스마케팅']
+  - [Design, 25, T6, '디자인|designer']
+  - [Global Sales, 55, T6, '글로벌.*세일즈|글로벌.*영업|해외영업|internationalsales|globalsales|b2b세일즈']
+  - [Marketing Operations, 25, T6, 'sns|업로드|인플루언서|마케팅운영|마케터|마케팅']
+  - [Administration, 20, T6, '펀드회계|준법감시|운용지원|사무보조|행정보조|고객센터|전화영업|영상편집|투자상품영업']
+special: {Content Investment: 95, Other: 30}

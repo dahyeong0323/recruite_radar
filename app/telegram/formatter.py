@@ -59,4 +59,23 @@ Confidence {round(classification.classification_confidence * 100)}%"""
         status = {'eligible': '확인된 조건 충족', 'needs_verification': '확인 필요', 'ineligible': '지원 불가 명시'}.get(classification.application_status, '확인 필요')
         checks = '\n'.join('• ' + line for line in classification.application_checks) or '• 미확인 사항 없음'
         text += f"\n\n직무 적합도: {classification.job_fit_score}/100 · {classification.priority}\n지원 가능성: {status}\n{checks}"
+    if classification.classification_version:
+        c = classification
+        duties = "\n".join("• " + x[:180] for x in c.duty_lines[:3]) or "상세 업무 확인 필요"
+        check = ", ".join(c.application_checks) or "없음"
+        eligibility = {"ineligible":"지원 불가 또는 마감","needs_verification":"확인 필요","eligible":"확인된 조건 충족"}.get(c.application_status,"미상")
+        reason = " · ".join(x[:140] for x in c.match_reasons[:3])
+        text = f"""{'💎' if c.priority=='S' else '🔥'} {c.priority} {c.career_fit_score}/100 · {'/'.join(c.career_tracks)}
+{normalized.company or '회사 미상'} — {normalized.title}
+{c.primary_function} · {c.seniority} · {c.employment_type or '형태 미상'}
+{duties}
+추천 근거 · {reason}
+지원 {c.application_score} · {eligibility} · {(c.student_eligibility or c.graduation_requirement or '자격 미상')[:220]}
+{c.internship_duration or '기간 미상'} · {c.career_location or '지역 미상'} · {c.summer_fit}
+마감 {deadline}
+확인 필요 · {check}
+{item.source_url}"""
+        text = ("[LINKAREER] " if item.source=="linkareer" else "") + ("[CONTENT] " if c.category=="Content" else "") + text[:3750]
+        markup["inline_keyboard"].append([{"text":"지원 완료","callback_data":f"applied:{job_id}"},
+                                           {"text":"직무 무관","callback_data":f"unrelated:{job_id}"}])
     return text, markup

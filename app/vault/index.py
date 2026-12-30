@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from app.models import CareerFields
 from app.models import IndexEntry
 import yaml
 
@@ -26,6 +27,8 @@ def _entry_from_note(path: Path, radar_root: Path, errors: list[str] | None = No
             raise ValueError("required id/title is missing")
         relative = path.relative_to(radar_root.parent.parent).as_posix()
         return IndexEntry(
+            **{key: metadata[key] for key in CareerFields.model_fields if key in metadata},
+            suppressed_fingerprint=metadata.get("suppressed_fingerprint"),
             id=str(metadata["id"]),
             file_path=relative,
             source_ids=metadata.get("source_ids") or {},

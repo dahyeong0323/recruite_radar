@@ -10,3 +10,4 @@
 *.egg-info/
 __pycache__/
 *.py[cod]
+config/career_profile.local.yaml

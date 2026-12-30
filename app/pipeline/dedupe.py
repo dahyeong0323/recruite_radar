@@ -71,7 +71,7 @@ def canonical_material_fingerprint(metadata: Mapping[str, Any]) -> str:
         "experience_min": metadata.get("experience_min"),
         "experience_max": metadata.get("experience_max"),
     }
-    if metadata.get('category', 'Finance') != 'Finance' and metadata.get('job_fit_score') is not None:
+    if metadata.get('classification_version') or (metadata.get('category', 'Finance') != 'Finance' and metadata.get('job_fit_score') is not None):
         payload['fit_policy'] = {'priority': metadata.get('priority'),
             'application_status': metadata.get('application_status'),
             'application_checks': metadata.get('application_checks') or []}
@@ -133,8 +133,6 @@ def decide(item: SourceItem, entries: list[IndexEntry]) -> DedupeDecision:
     from app.pipeline.discovery import inferred_category
     incoming_category = inferred_category(item) or "Finance"
     for entry in entries:
-        if entry.category != incoming_category:
-            continue
         known_keys = {f"{source}:{source_id}" for source, source_id in entry.source_ids.items() if source_id}
         known_keys.update(
             f"{source}:{source_id}"
@@ -155,7 +153,7 @@ def decide(item: SourceItem, entries: list[IndexEntry]) -> DedupeDecision:
             continue
         if _role_conflict(normalized.title, entry.title):
             continue
-        if entry.category == "Finance" and entry.role_family != "Other":
+        if not entry.classification_version and entry.category == "Finance" and entry.role_family != "Other":
             from app.pipeline.classify import rule_based_classify
             incoming_role = rule_based_classify(item).role_family
             if incoming_role != "Other" and incoming_role != entry.role_family:

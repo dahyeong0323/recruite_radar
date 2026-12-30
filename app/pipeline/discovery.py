@@ -23,6 +23,14 @@ def inferred_category(item: SourceItem) -> Category | None:
     if is_content_item(item):
         return "Content"
     text = f" {clean_text(item.company_raw or '').casefold()} {clean_text(item.title_raw).casefold()} "
+    from app.pipeline.candidates import company, matches
+    tags = company(item.company_raw).get("industry_tags")
+    if tags:
+        return tags[0]
+    if matches("Content Industry", text) or matches("Content Investment", text) and re.search("문화|영상|콘텐츠|영화", text):
+        return "Content"
+    if matches("Finance", text):
+        return "Finance"
     for category, terms in (("Gaming / Consumer Internet", GAMING), ("Beauty / Consumer", BEAUTY), ("Content", CONTENT), ("Finance", FINANCE)):
         if any(term in text for term in terms):
             return category
@@ -30,10 +38,8 @@ def inferred_category(item: SourceItem) -> Category | None:
 
 
 def is_junior_title(title: str, employment_type: str | None = None) -> bool:
-    text = f"{title} {employment_type or ''}".casefold()
-    if re.search(r"경력\s*[3-9]\s*년|시니어|senior|assistant manager|assistant engineer|인재풀|talent pool", text):
-        return False
-    return bool(re.search(r"인턴|intern(?:ship)?|체험형|\bRA\b|research assistant|어시스턴트", text, re.I))
+    from app.pipeline.candidates import candidate
+    return candidate(title, employment_type)
 
 
 def classify_consumer(item: SourceItem, category: Category) -> ClassificationResult:

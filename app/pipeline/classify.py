@@ -245,10 +245,15 @@ class OpenAIClassifier:
 
 
 async def classify_item(item: SourceItem, settings: Settings) -> ClassificationResult:
+    if settings.career_v3:
+        from app.pipeline.career import classify_v3
+        from app.pipeline.review import review
+        result = classify_v3(item)
+        return await review(item, result, settings)
     category = inferred_category(item)
     if category in {"Beauty / Consumer", "Gaming / Consumer Internet"}:
         return classify_consumer(item, category)
-    if is_content_item(item, settings.project_root):
+    if category == "Content" or is_content_item(item, settings.project_root):
         return classify_content(item)
     if settings.openai_api_key and settings.openai_model_classifier:
         classifier = OpenAIClassifier(settings)

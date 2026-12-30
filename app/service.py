@@ -13,6 +13,7 @@ from app.collectors.discovery import JobKoreaCollector, LinkareerCollector
 from app.config import Settings
 from app.health.metrics import append_run_log
 from app.health.monitor import health_state, update_operation_state_async, update_source_state_async, write_health_note
+from app.models import CareerFields
 from app.models import CURRENT_PARSER_VERSION, ClassificationResult, SourceItem
 from app.pipeline.update import IngestionPipeline
 from app.telegram.client import TelegramClient
@@ -26,6 +27,14 @@ from app.vault.operation_lock import OperationInProgress, operation_lock
 from app.telegram.outbox import delivery_is_reserved, load_state as load_delivery_state, set_delivery
 from app.utils.clock import now, today
 from app.utils.security import safe_exception
+
+
+def can_notify(entry):
+    from app.utils.clock import today
+    return (entry.status == "active" and entry.user_status not in {"ignored", "unrelated"}
+            and entry.application_status != "ineligible"
+            and (not entry.deadline or entry.deadline >= today())
+            and (not entry.suppressed_fingerprint or entry.suppressed_fingerprint != (entry.material_fingerprint or entry.fingerprint)))
 
 
 class RadarService:
@@ -79,7 +88,7 @@ class RadarService:
                     entry.category == "Content"
                     or
                     entry.parser_version < CURRENT_PARSER_VERSION
-                    or entry.priority in {"A", "B"}
+                    or entry.priority in {"S", "A", "B"}
                 )
             )
             or entry.user_status in {"interested", "will_apply", "applied"}
@@ -150,6 +159,12 @@ class RadarService:
             metrics.detail_failures = getattr(collector, "detail_failures", 0)
             ingestion_failed = bool(metrics.errors)
             metrics.errors.extend(getattr(collector, "errors", []))
+            if self.settings.career_v3:
+                from app.keyword_plan import record
+                try:
+                    record(self.settings,collector,metrics,items)
+                except (OSError,ValueError,TypeError):
+                    metrics.errors.append("career metrics unavailable")
             newest = max((item.posted_at for item in items if item.posted_at), default=None)
             batch_persisted = await self._persist(f"radar: persist {source} recruiting batch")
             if batch_persisted and not ingestion_failed and hasattr(collector, "commit_cursor"):
@@ -264,13 +279,13 @@ class RadarService:
         sent: set[str] = set()
         try:
             incoming = {(item.source, item.source_id): item for item in items}
-            for entry in entries:
-                if entry.id in sent or entry.priority != "A" or entry.status != "active" or entry.user_status == "ignored":
+            for entry in sorted(entries, key=lambda e: e.priority != "S"):
+                if entry.id in sent or entry.priority not in {"A","S"} or not can_notify(entry):
                     continue
                 finance_alert = entry.front_office and entry.seniority in {"Intern", "Trainee"} and entry.sector in {"VC", "CVC", "PE", "IB"}
                 content_alert = entry.category == "Content" and entry.seniority in {"Intern", "Trainee"}
                 consumer_alert = entry.category in {"Beauty / Consumer", "Gaming / Consumer Internet"} and entry.seniority in {"Intern", "Trainee"}
-                if not (finance_alert or content_alert or consumer_alert):
+                if not (entry.classification_version or finance_alert or content_alert or consumer_alert):
                     continue
                 delivery = load_delivery_state(outbox_path).get("jobs", {}).get(entry.id) or {}
                 alert_fingerprint = entry.material_fingerprint or entry.fingerprint
@@ -309,6 +324,7 @@ class RadarService:
                     raw_metadata={**item.raw_metadata, "category": entry.category, "location": frontmatter.get("location")},
                 )
                 classification = ClassificationResult(
+                    **{key: frontmatter[key] for key in CareerFields.model_fields if key in frontmatter},
                     category=frontmatter.get("category", "Finance"),
                     content_subcategory=frontmatter.get("content_subcategory"),
                     sector=frontmatter.get("sector", "Unknown"),
@@ -383,12 +399,12 @@ class RadarService:
         immediate_state = load_delivery_state(self.settings.radar_root / "_System" / "notification_outbox.json").get("jobs", {})
         selected = [
             entry for entry in entries
-            if entry.status == "active" and entry.priority == "B" and entry.user_status != "ignored"
+            if can_notify(entry) and entry.priority == "B"
             and (digest_state.get(entry.id) or {}).get("fingerprint") != (entry.material_fingerprint or entry.fingerprint)
         ]
         pending_a = []
         for entry in entries:
-            if entry.status != "active" or entry.priority != "A" or entry.user_status == "ignored":
+            if not can_notify(entry) or entry.priority not in {"S","A"}:
                 continue
             frontmatter, _ = parse_frontmatter((self.settings.vault_root / entry.file_path).read_text(encoding="utf-8"))
             if not frontmatter.get("telegram_alerted_at") and (immediate_state.get(entry.id) or {}).get("state") != "delivered":
@@ -399,8 +415,8 @@ class RadarService:
         try:
             lines = ["📡 Korea Finance & Content Recruiting Radar — Daily Digest", ""]
             if pending_a:
-                lines.append("즉시 알림 미전송 A 공고")
-                lines.extend(f"{'[LINKAREER] ' if entry.source_ids.get('linkareer') else ''}{'[CONTENT] ' if entry.category == 'Content' else ''}A | {entry.company or 'Unknown'} — {entry.title} | {entry.deadline or '마감 미상'} | {entry.summer_fit if entry.category == 'Content' else entry.sector}" for entry in pending_a)
+                lines.append("즉시 알림 미전송 S/A 공고")
+                lines.extend(f"{'[LINKAREER] ' if entry.source_ids.get('linkareer') else ''}{'[CONTENT] ' if entry.category == 'Content' else ''}{entry.priority} | {entry.company or 'Unknown'} — {entry.title} | {entry.deadline or '마감 미상'} | {entry.summer_fit if entry.category == 'Content' else entry.sector}" for entry in pending_a)
                 lines.append("")
             lines.append("신규/미확인 B 공고")
             lines.extend(f"{'[LINKAREER] ' if entry.source_ids.get('linkareer') else ''}{'[CONTENT] ' if entry.category == 'Content' else ''}B | {entry.company or 'Unknown'} — {entry.title} | {entry.deadline or '마감 미상'} | {entry.relevance_score}" for entry in selected)
@@ -464,7 +480,7 @@ class RadarService:
         reminder_path = self.settings.radar_root / "_System" / "reminder_state.json"
         reminder_state = load_delivery_state(reminder_path).get("jobs", {})
         current_day = today(self.settings.timezone)
-        due = [entry for entry in entries if entry.status == "active" and entry.user_status in {"interested", "will_apply"} and entry.deadline]
+        due = [entry for entry in entries if can_notify(entry) and entry.user_status in {"interested", "will_apply"} and entry.deadline]
         due = [entry for entry in due if (entry.deadline - current_day).days in {1, 3}]
         due = [entry for entry in due if (reminder_state.get(f"{entry.id}:{current_day.isoformat()}:{(entry.deadline - current_day).days}") or {}).get("state") != "delivered"]
         if not due:
