@@ -496,7 +496,11 @@ class EventService:
                 if result.get('errors') or result.get('deferred'):
                     break
                 await asyncio.sleep(1)
-            await self.collect_due()
+            for attempt in range(12):
+                result = await self.collect_due()
+                if not result.get('deferred'):
+                    break
+                await asyncio.sleep(5)
             await self.advance_lifecycle()
             await self.send_reminders()
             if self.clock().hour >= 18 and (self.clock().hour > 18 or self.clock().minute >= 30):
