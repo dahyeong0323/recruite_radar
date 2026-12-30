@@ -464,3 +464,17 @@ def test_asset_manager_company_is_not_role(title):
 def test_asset_manager_actual_research():
     c = classify_v3(sample("[한국투자증권] 리서치본부 인턴 모집 공고", company_raw="한국투자증권"))
     assert c.priority == "A"
+
+
+def test_sales_execution_priority_over_incidental_planning():
+    item = sample("아티스트 파트너십 영업 (일본 현지채용)",
+                  "담당 업무\n]\n파트너십 영업 업무\n신규 아티스트 영입을 위한 영업 업무\n커뮤니티 운영 전략 기획 수립 및 실행")
+    c = classify_v3(item)
+    assert c.priority == "B" and c.role_family == "Sales"
+    assert c.duty_lines[0] == "파트너십 영업 업무"
+    assert "Planning" in c.secondary_functions
+
+
+def test_business_development_with_sales_support():
+    c = classify_v3(sample("글로벌 사업개발 인턴", "담당 업무\n사업개발\n영업 업무 지원"))
+    assert c.priority == "A"

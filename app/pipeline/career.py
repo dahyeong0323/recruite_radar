@@ -96,7 +96,7 @@ def classify_v3(item):
     work = [
         x
         for x in sec["work"]
-        if x.replace(" ", "").strip("[]:•-")
+        if x.strip("[]:•- ") and x.replace(" ", "").strip("[]:•-")
         not in [*HEADERS["work"].split("|"), "주요업무책임"]
     ]
     context = " ".join([title, *work])
@@ -150,6 +150,11 @@ def classify_v3(item):
     if not work and has("마케팅인력|마케팅본부|마케팅부문|마케팅팀|펀드회계|준법감시|운용지원", title):
         title_roles = [row for row in title_roles if row[0] not in {"Investment","Asset Management"}]
     found.extend((row,title) for row in title_roles)
+    sales = [x for x in work if has(r"영업\s*(?:업무|활동|담당|실행)|세일즈\s*(?:업무|담당)|sales execution", x)]
+    if has("영업|세일즈|sales", title) and len(sales) >= 2 and len(sales) >= len(work[:3]) / 2:
+        # An explicit sales title and repeated execution duties outrank incidental planning.
+        sales_role = next(row for row in cfg["roles"] if row[0] == "Global Sales")
+        found.insert(0, (sales_role, sales[0]))
     if found and found[0][0][0] == "Market Research":
         found.sort(key=lambda pair: pair[0][0] == "Market Research")
     reasons = []
@@ -193,6 +198,8 @@ def classify_v3(item):
     ):
         tracks.append("T3")
     negatives = conditions["negative_reasons"]
+    if function == "Global Sales" and sales:
+        negatives.append("영업 실행 중심")
     bonus = 0
     for expr, weight in cfg["bonuses"].items():
         match = next((x for x in work if has(expr, re.sub(r"\s+", "", x))), None)
@@ -242,6 +249,8 @@ def classify_v3(item):
         if function == "Deal Advisory"
         else "Marketing"
         if "Marketing" in function
+        else "Sales"
+        if function == "Global Sales"
         else "Other"
     )
     sub = {
