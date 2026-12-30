@@ -38,9 +38,13 @@ def query_candidates(service, state, stamp, slot):
     if not queries:
         queries = config.get('general_queries', [])
     ledger = state.get('search', {}).get('queries', {})
+    # An empty or not-yet-due Watch slot must not strand general queries.
+    queries += config.get('core_queries', []) + config.get('general_queries', [])
     ready = [q for q in dict.fromkeys(queries) if not ledger.get(query_id(q), {}).get('next_due_at')
              or datetime.fromisoformat(ledger[query_id(q)]['next_due_at']) <= stamp]
-    return sorted(ready, key=lambda q: ledger.get(query_id(q), {}).get('last_reserved_at', ''))
+    preferred = set(config.get(group + '_queries', []))
+    return sorted(ready, key=lambda q: (q not in preferred if group != 'watch' else False,
+                                         ledger.get(query_id(q), {}).get('last_reserved_at', '')))
 
 
 def query_id(query): return hashlib.sha256(query.encode()).hexdigest()[:20]

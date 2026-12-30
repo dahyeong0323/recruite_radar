@@ -47,14 +47,22 @@ def event_health(repository, configs, as_of):
                 gaps.append(source + ': no working collector or search discovery')
         if not search_on: gaps.append('search: ' + state.get('search_status','not_configured'))
         queries = state.get('search',{}).get('queries',{})
+        from app.events.coverage_discovery import query_id
+        configured = {query_id(q) for group in ('core_queries', 'general_queries', 'watch_queries')
+                      for q in prefs.get(group, [])}
         for qid,row in queries.items():
+            # Retired and dynamic queries remain in the audit ledger. They
+            # must not keep current coverage degraded indefinitely.
+            if qid not in configured and not row.get('query', '').endswith('roadshow event registration'):
+                continue
             if row.get('status') in {'failed','reserved'}: gaps.append('query ' + qid + ': ' + row['status'])
             checked = row.get('last_completed_at')
             if checked and as_of-datetime.fromisoformat(checked) > timedelta(hours=prefs.get('query_max_age_hours',72)):
                 gaps.append('query ' + qid + ': overdue')
         stale = sum(e.assessment_status == 'stale' for e in repository.load())
         if stale: gaps.append(f'{stale} stale Watch records')
-        blocked = sum(s.get('outcome') == 'blocked' for s in queue.get('signals',{}).values())
+        blocked = sum(s.get('outcome') == 'blocked' and s.get('state') in {'pending', 'blocked'}
+                      for s in queue.get('signals',{}).values())
         if blocked: gaps.append(f'{blocked} blocked discovery signals')
         coverage = {'status':'DEGRADED' if gaps else 'HEALTHY','gaps':gaps,
                     'validation_pending':[c.id for c in configs if c.required_coverage and not c.enabled],

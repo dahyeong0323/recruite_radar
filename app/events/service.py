@@ -221,7 +221,8 @@ class EventService:
                                 signal['outcome'] = run['outcome']
                                 signal['assessment_reason'] = ', '.join(run['errors']) or 'No supported event claim; awaiting alternative evidence'
                                 age = stamp - datetime.fromisoformat(signal['discovered_at'])
-                                signal['state'] = 'stale' if age > timedelta(days=90) or signal['attempts'] >= 3 else 'pending'
+                                signal['state'] = ('blocked' if run['outcome'] == 'blocked' else
+                                    'stale' if age > timedelta(days=90) or signal['attempts'] >= 3 else 'pending')
                                 signal['next_retry_at'] = (stamp+timedelta(hours=6 if signal['attempts']==1 else 24 if signal['attempts']==2 else 72)).isoformat()
                             continue
                         cfg = next((c for c in self.configs if c.id == run['source']), None)
