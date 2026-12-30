@@ -135,8 +135,8 @@ async def run(args) -> int:
         bootstrap(settings)
     elif args.command in {"collect", "backfill", "collect-all", "refresh-active", "digest", "deadline"}:
         # Protect checkout recovery from concurrent scheduler/callback Git work.
-        async with operation_lock(settings.vault_root):
-            ensure_vault_checkout(settings)
+        async with operation_lock(settings.vault_root, timeout=120):
+            await asyncio.to_thread(ensure_vault_checkout, settings)
     if args.command == "rebuild-index":
         async with operation_lock(settings.vault_root):
             if not settings.dry_run:
@@ -192,8 +192,9 @@ async def run(args) -> int:
         print("\n\n---\n\n".join(previews))
         return 0
     if args.command == "collect-all":
-        print(json.dumps(await service.collect_all(), ensure_ascii=False, indent=2))
-        return 0
+        results = await service.collect_all()
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        return int(any(row.get("error") or row.get("errors") for row in results))
     if args.command == "refresh-active":
         print(json.dumps(await service.refresh_active(), ensure_ascii=False, indent=2))
         return 0
