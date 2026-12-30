@@ -2,7 +2,6 @@ from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 import yaml
-from functools import lru_cache
 from app.config_paths import config_directory
 
 
@@ -56,19 +55,14 @@ class EventSourceConfig(BaseModel):
         return self
 
 
-@lru_cache(maxsize=64)
-def _read_config(path: Path, modified: int) -> dict:
-    data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
-    if not isinstance(data, dict):
-        raise ValueError(f'{path.name} must be a mapping')
-    return data
-
-
 def config_data(settings, name: str) -> dict:
     path = settings.project_root / 'config' / 'events' / (name + '.yaml')
     if not path.exists():
         path = config_directory() / 'events' / (name + '.yaml')
-    return _read_config(path.resolve(), path.stat().st_mtime_ns)
+    data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f'{name} must be a mapping')
+    return data
 
 
 def sources(settings) -> list[EventSourceConfig]:
