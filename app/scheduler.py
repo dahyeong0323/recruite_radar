@@ -67,6 +67,9 @@ def configure_scheduler(service, timezone: str = "Asia/Seoul", event_service=Non
             rows = result if isinstance(result, list) else [result] if isinstance(result, dict) else []
             failures = sum(bool(r.get("error") or r.get("errors") or r.get("source_failures") or r.get("deferred")) for r in rows if isinstance(r, dict))
             outcome = "failed" if getattr(event, "exception", None) or event.code == EVENT_JOB_MISSED or failures else "completed"
-            logging.getLogger("radar.scheduler").warning("scheduled_job=%s outcome=%s scheduled_at=%s", event.job_id, outcome, event.scheduled_run_time)
+            details = [{"source": r.get("source"), "error_count": len(r.get("errors") or []),
+                        "has_error": bool(r.get("error")), "deferred": bool(r.get("deferred")),
+                        "source_failures": len(r.get("source_failures") or [])} for r in rows if isinstance(r, dict)]
+            logging.getLogger("radar.scheduler").warning("scheduled_job=%s outcome=%s scheduled_at=%s details=%s exception=%s", event.job_id, outcome, event.scheduled_run_time, details, type(event.exception).__name__ if getattr(event, "exception", None) else None)
         scheduler.add_listener(report_execution, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED)
     return scheduler

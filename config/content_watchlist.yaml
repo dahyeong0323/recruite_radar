@@ -54,9 +54,9 @@ companies:
     company: Wavve
     aliases: [웨이브, 콘텐츠웨이브]
     official_url: https://wavve.career.greetinghr.com/ko/home
-    collector: saramin
+    collector: greeting
     enabled: true
-    source_status: fallback
+    source_status: verified
     saramin_keywords: [콘텐츠웨이브 인턴]
   - {id: ridi, company: RIDI, aliases: [리디], official_url: https://ridi.recruit.roundhr.com/, collector: saramin, enabled: true, source_status: fallback}
   - {id: yg-entertainment, company: YG Entertainment, aliases: [YG엔터테인먼트], official_url: https://yg-entertainment.recruiter.co.kr/career/home, collector: saramin, enabled: true, source_status: fallback}

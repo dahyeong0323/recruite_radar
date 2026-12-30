@@ -29,7 +29,7 @@ def test_watchlist_has_priority_targets_and_supported_official_sources():
         "naver-webtoon", "kakao-entertainment", "sm-entertainment"
     }
     assert {row["id"] for row in official_content_companies()} >= {
-        "naver-webtoon", "kakao-entertainment", "sm-entertainment", "hybe", "jyp-entertainment", "munpia"
+        "naver-webtoon", "kakao-entertainment", "sm-entertainment", "hybe", "jyp-entertainment", "munpia", "wavve"
     }
 
 

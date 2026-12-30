@@ -16,7 +16,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         return {}, text
     header = parts[0][3:].lstrip("\n")
     body = parts[1].lstrip("\n")
-    data = yaml.load(header, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+    data = yaml.safe_load(header) or {}
     return (data if isinstance(data, dict) else {}), body
 
 
