@@ -42,6 +42,7 @@ class EventHttp:
                                                   headers={'User-Agent': USER_AGENT})
         self.external = client is not None
         self.locks, self.last, self.robots = {}, {}, {}
+        self.domain_delays = {}
 
     async def close(self):
         if not self.external:
@@ -58,7 +59,7 @@ class EventHttp:
             domain = urlsplit(url).netloc
             lock = self.locks.setdefault(domain, asyncio.Lock())
             async with lock:
-                remaining = self.delay - (time.monotonic() - self.last.get(domain, 0))
+                remaining = self.domain_delays.get(domain, self.delay) - (time.monotonic() - self.last.get(domain, 0))
                 if remaining > 0: await asyncio.sleep(remaining)
                 self.last[domain] = time.monotonic()
                 async with self.client.stream('GET', pinned, headers=request_headers,
@@ -101,7 +102,7 @@ class EventHttp:
         if not self.robots[origin].can_fetch(USER_AGENT, url):
             raise AccessBlocked('robots disallows source path')
         delay = self.robots[origin].crawl_delay(USER_AGENT)
-        if delay: self.delay = max(self.delay, float(delay))
+        if delay: self.domain_delays[parsed.netloc] = max(self.delay, float(delay))
 
     async def get(self, url, *, headers=None, robots=True, max_attempts=3):
         if robots: await self.allowed(url)
