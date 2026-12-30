@@ -488,6 +488,22 @@ class EventService:
             text, markup = event_message(event)
             await client.send_message(chat_id, text, reply_markup=markup)
 
+    async def catch_up_search(self):
+        """Recover a missed search slot after deployment without spending on every restart."""
+        if not self.settings.event_coverage_enabled:
+            return {'skipped': True}
+        state = read_json(self.repository.system / 'state.json', {'sources': {}})
+        stamp = self.clock()
+        for row in state.get('search', {}).get('queries', {}).values():
+            reserved = row.get('last_reserved_at')
+            if reserved:
+                try:
+                    if stamp - datetime.fromisoformat(reserved) < timedelta(hours=6):
+                        return {'skipped': True, 'reason': 'recent search reservation'}
+                except (ValueError, TypeError):
+                    continue
+        return await self.discover_search()
+
     async def catch_up(self):
         """Restart recovery: persisted source due times and idempotent notification keys."""
         try:
@@ -501,6 +517,7 @@ class EventService:
                 if not result.get('deferred'):
                     break
                 await asyncio.sleep(5)
+            await self.catch_up_search()
             await self.advance_lifecycle()
             await self.send_reminders()
             if self.clock().hour >= 18 and (self.clock().hour > 18 or self.clock().minute >= 30):

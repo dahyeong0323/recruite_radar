@@ -3,6 +3,7 @@ from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import httpx
+from datetime import timedelta
 
 from app.events.coverage_discovery import discover
 from app.events.health import read_json
@@ -53,3 +54,21 @@ def test_tavily_missing_key_stops_before_network(settings, monkeypatch):
     monkeypatch.setattr('app.events.coverage_discovery.EventHttp', lambda _: http)
     assert asyncio.run(discover(service))['outcome'] == 'not_configured'
     http.get.assert_not_called()
+
+
+def test_search_catchup_respects_recent_reservations(settings, monkeypatch):
+    service = EventService(replace(settings, event_coverage_enabled=True,
+                                   event_search_provider='tavily', tavily_api_key='test-key'))
+    service.clock = lambda: STAMP
+    search = AsyncMock(return_value={'outcome': 'success'})
+    monkeypatch.setattr(service, 'discover_search', search)
+    assert asyncio.run(service.catch_up_search())['outcome'] == 'success'
+    from app.events.service import write_json
+    write_json(service.repository.system / 'state.json', {'search': {'queries': {
+        'one': {'last_reserved_at': (STAMP - timedelta(hours=1)).isoformat()}}}})
+    assert asyncio.run(service.catch_up_search())['skipped']
+    assert search.await_count == 1
+    write_json(service.repository.system / 'state.json', {'search': {'queries': {
+        'one': {'last_reserved_at': (STAMP - timedelta(hours=7)).isoformat()}}}})
+    assert asyncio.run(service.catch_up_search())['outcome'] == 'success'
+    assert search.await_count == 2
