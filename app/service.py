@@ -111,8 +111,8 @@ class RadarService:
     async def collect_source(self, source: str, *, refresh: bool = False) -> dict:
         collector = self._collector(source)
         try:
-            # Startup and scheduled Event work may briefly hold the vault.
-            async with operation_lock(self.settings.vault_root, timeout=120):
+            # Reject an already busy vault before starting network work.
+            async with operation_lock(self.settings.vault_root):
                 pass
             async with collector:
                 refresh_ids = self._refresh_ids(source) if refresh else set()

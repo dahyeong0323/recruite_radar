@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 
 try:
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -47,7 +47,7 @@ except ModuleNotFoundError:  # local fixture tests can run before deployment dep
 
 def configure_scheduler(service, timezone: str = "Asia/Seoul", event_service=None) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=timezone)
-    scheduler.add_job(service.collect_all, IntervalTrigger(hours=2, timezone=timezone), id="collect-all", replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=3600, next_run_time=datetime.now(dt_timezone.utc))
+    scheduler.add_job(service.collect_all, IntervalTrigger(hours=2, timezone=timezone), id="collect-all", replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=3600, next_run_time=datetime.now(dt_timezone.utc) + timedelta(minutes=3))
     scheduler.add_job(service.refresh_active, CronTrigger(hour=3, minute=0, timezone=timezone), id="refresh-active", replace_existing=True)
     scheduler.add_job(service.send_digest, CronTrigger(hour=20, minute=30, timezone=timezone), id="daily-digest", replace_existing=True)
     scheduler.add_job(service.send_deadline_reminders, CronTrigger(hour=9, minute=0, timezone=timezone), id="deadline-reminders", replace_existing=True)
