@@ -115,6 +115,10 @@ def evaluate(item, sec):
     location = item.raw_metadata.get("location") or next(
         (x for x in sec["terms"] if "근무지" in x), None
     )
+    if not location:
+        region = re.match(r"^\[(미국|일본|중국|싱가포르|프랑스|미주|베트남)\]", item.title_raw)
+        if region:
+            location = region[1]
     if (
         location
         and has("미국|일본|중국|싱가포르|프랑스|미주|베트남|해외근무", str(location))

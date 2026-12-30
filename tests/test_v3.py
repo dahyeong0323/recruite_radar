@@ -476,5 +476,16 @@ def test_sales_execution_priority_over_incidental_planning():
 
 
 def test_business_development_with_sales_support():
-    c = classify_v3(sample("글로벌 사업개발 인턴", "담당 업무\n사업개발\n영업 업무 지원"))
+    c = classify_v3(sample("글로벌 콘텐츠 사업개발 인턴", "담당 업무\n사업개발\n영업 업무 지원"))
     assert c.priority == "A"
+
+
+def test_overseas_multi_team_business_development():
+    c = classify_v3(sample("[미국] 자동차 부품기업 IT / 회계 / 사업개발팀 신입"))
+    assert c.priority == "B" and c.career_fit_score == 55
+    assert "해외 근무지" in c.application_checks and "T3" not in c.career_tracks
+
+
+def test_domestic_content_business_development():
+    c = classify_v3(sample("글로벌 콘텐츠 사업개발 신입", raw_metadata={"location":"서울"}))
+    assert c.priority == "A" and c.career_fit_score == 80

@@ -185,6 +185,8 @@ def classify_v3(item):
         track = "T2"
     if not content and (track == "T3" or function == "Strategic Investment"):
         track = "T5"
+        if function == "Business Development":
+            score = cfg["adjacent_business_score"]
     tracks = [track]
     if sector and invest and "T2" not in tracks:
         tracks.append("T2")
@@ -223,6 +225,9 @@ def classify_v3(item):
         if category in profile["industries"]
         else cfg["industry_weights"].get(category, 1)
     )
+    if "해외 근무지" in conditions["application_checks"]:
+        negatives.append("한국 외 근무지")
+        bonus -= cfg["foreign_location_penalty"]
     score = max(0, min(100, round(score * factor) + min(10, bonus)))
     priority = next(
         key for key, threshold in cfg["grades"].items() if score >= threshold

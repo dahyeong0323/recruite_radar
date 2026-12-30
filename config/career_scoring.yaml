@@ -1,4 +1,6 @@
 grades: {S: 90, A: 75, B: 55, C: 30, Archive: 0}
+adjacent_business_score: 65
+foreign_location_penalty: 10
 industry_weights: {Beauty / Consumer: 0.65, Gaming / Consumer Internet: 0.85}
 bonuses:
   '재무모델링|기업가치평가|financialmodel': 3
