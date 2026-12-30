@@ -21,20 +21,14 @@ def operation_lock_path(vault_root: Path) -> Path:
 
 @asynccontextmanager
 async def operation_lock(vault_root: Path, *, timeout: float = 0.0):
-    # Nonblocking attempts avoid orphaned executor acquisitions on cancellation.
+    # Acquisition and release run in the executor and are not guaranteed to
+    # use the same worker thread. A shared context is therefore required.
     lock = FileLock(operation_lock_path(vault_root), thread_local=False)
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while True:
-        try:
-            lock.acquire(timeout=0)
-            break
-        except Timeout as error:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                raise OperationInProgress("another Recruiting Radar operation is already running") from error
-            await asyncio.sleep(min(0.25, remaining))
+    try:
+        await asyncio.to_thread(lock.acquire, timeout=timeout)
+    except Timeout as error:
+        raise OperationInProgress("another Recruiting Radar operation is already running") from error
     try:
         yield
     finally:
-        lock.release()
+        await asyncio.to_thread(lock.release)
