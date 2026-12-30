@@ -1,6 +1,7 @@
 """Per-query quota reservation and durable search result staging."""
 import hashlib
 import uuid
+import httpx
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit
 from app.events.config import EventSourceConfig, config_data
@@ -60,8 +61,10 @@ async def discover(service):
                     path = service.repository.system / 'state.json'
                     state = read_json(path, {'sources': {}})
                     s = service.settings
-                    if (not s.brave_search_api_key or not s.event_search_free_verified
-                            or s.event_search_free_month != stamp.strftime('%Y-%m')):
+                    tavily = s.event_search_provider == 'tavily'
+                    if ((tavily and not s.tavily_api_key) or
+                            (not tavily and (s.event_search_provider != 'brave' or not s.brave_search_api_key
+                             or not s.event_search_free_verified or s.event_search_free_month != stamp.strftime('%Y-%m')))):
                         state['search_status'] = 'not_configured'
                         write_json(path, state); await service.persist('radar: Event coverage search unavailable')
                         return {'outcome': 'not_configured'}
@@ -69,7 +72,8 @@ async def discover(service):
                     month, day = stamp.strftime('%Y-%m'), stamp.date().isoformat()
                     if ledger.get('month') != month: ledger.update(month=month, monthly_used=0)
                     if ledger.get('day') != day: ledger.update(day=day, daily_used=0)
-                    budget = min(20-ledger.get('daily_used',0),600-ledger.get('monthly_used',0),s.event_search_free_remaining-ledger.get('monthly_used',0))
+                    remaining = 600 if tavily else s.event_search_free_remaining
+                    budget = min(20-ledger.get('daily_used',0),600-ledger.get('monthly_used',0),remaining-ledger.get('monthly_used',0))
                     if budget <= 0:
                         state['search_status']='quota_exhausted';write_json(path,state)
                         await service.persist('radar: Event free search quota exhausted')
@@ -87,11 +91,22 @@ async def discover(service):
                 signals, errors, outcome = [], [], 'success'
                 try:
                     # No hidden retries: every provider attempt needs its own reservation.
-                    response = await http.get('https://api.search.brave.com/res/v1/web/search?'+urlencode({'q':query,'count':10}),
-                        headers={'X-Subscription-Token':s.brave_search_api_key,'Accept':'application/json'},robots=False,max_attempts=1)
-                    for row in response.json().get('web',{}).get('results',[]):
-                        if row.get('url'):
-                            signals.append({'url':row['url'],'title':row.get('title',''),'snippet':row.get('description','')[:1500],
+                    if tavily:
+                        async with httpx.AsyncClient(timeout=s.http_timeout_seconds, follow_redirects=False) as client:
+                            response = await client.post('https://api.tavily.com/search',
+                                headers={'Authorization': f'Bearer {s.tavily_api_key}'},
+                                json={'query':query,'search_depth':'basic','max_results':10,'auto_parameters':False})
+                            response.raise_for_status()
+                        rows = response.json()['results']
+                    else:
+                        response = await http.get('https://api.search.brave.com/res/v1/web/search?'+urlencode({'q':query,'count':10}),
+                            headers={'X-Subscription-Token':s.brave_search_api_key,'Accept':'application/json'},robots=False,max_attempts=1)
+                        rows = response.json().get('web',{}).get('results',[])
+                    if not isinstance(rows, list):
+                        raise ValueError('invalid search response')
+                    for row in rows:
+                        if isinstance(row, dict) and row.get('url'):
+                            signals.append({'url':row['url'],'title':row.get('title',''),'snippet':(row.get('description') or row.get('content') or '')[:1500],
                                             'query':query,'reason':'search','evidence_level':'snippet'})
                     successes += 1
                 except Exception as error:
