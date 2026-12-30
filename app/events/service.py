@@ -163,7 +163,10 @@ class EventService:
                         return ({'source': cfg.id, 'items': [i.model_dump(mode='json') for i in items], 'queue_key': key,
                                      'signals': [], 'outcome': 'success' if items else 'unparsed' if self.settings.event_coverage_enabled else 'rejected', 'errors': []})
                     except Exception as error:
-                        return ({'source': cfg.id, 'items': [], 'queue_key': key, 'signals': [], 'outcome': 'failed', 'errors': [type(error).__name__]})
+                        from app.events.collectors.http import AccessBlocked
+                        from app.events.collectors.parsers import StructuralDrift
+                        outcome = 'blocked' if isinstance(error, AccessBlocked) else 'unparsed' if isinstance(error, StructuralDrift) else 'failed'
+                        return ({'source': cfg.id, 'items': [], 'queue_key': key, 'signals': [], 'outcome': outcome, 'errors': [type(error).__name__]})
                 slots = asyncio.Semaphore(4)
                 async def limited_signal(key, signal):
                     async with slots:
@@ -192,7 +195,7 @@ class EventService:
                     stamp = datetime.fromisoformat(stage['as_of'])
                     for run in stage['runs']:
                         await asyncio.sleep(0)
-                        if run['outcome'] in {'failed', 'blocked', 'structural_drift'}:
+                        if not run.get('queue_key') and run['outcome'] in {'failed', 'blocked', 'structural_drift'}:
                             result['source_failures'].append({'source': run['source'], 'outcome': run['outcome'], 'errors': run['errors']})
                         metrics = await self.pipeline.ingest([EventSourceItem.model_validate(i) for i in run['items']], suppress_alerts=stage.get('suppress_alerts', False), rebuild=False)
                         result['created'] += metrics['created']; result['updated'] += metrics['updated']
