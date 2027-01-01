@@ -78,4 +78,14 @@ Confidence {round(classification.classification_confidence * 100)}%"""
         text = ("[LINKAREER] " if item.source=="linkareer" else "") + ("[CONTENT] " if c.category=="Content" else "") + text[:3750]
         markup["inline_keyboard"].append([{"text":"지원 완료","callback_data":f"applied:{job_id}"},
                                            {"text":"직무 무관","callback_data":f"unrelated:{job_id}"}])
+    fr = classification.fr_eu
+    if fr and fr.decision == "match" and fr.eligibility == "pass":
+        from app.pipeline.fr_eu import label
+        quotes = {row.kind: row.quote for row in fr.evidence}
+        period = classification.internship_duration or "일정 미공개"
+        text = (f"{label(fr)} {normalized.company or '회사 미상'} | {normalized.title} · 기존 {classification.priority}\n"
+                f"{fr.work_location or '근무지 미상'} · {period} · {classification.student_eligibility or '학력·경력 무관'}\n"
+                f"불어 요건 — {quotes.get('language', '')}\n"
+                f"담당 업무 — {quotes.get('role', quotes.get('market_role', ''))}\n"
+                f"마감 {deadline}\n{item.source_url}")
     return text, markup

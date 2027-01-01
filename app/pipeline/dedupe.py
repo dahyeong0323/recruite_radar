@@ -142,6 +142,16 @@ def decide(item: SourceItem, entries: list[IndexEntry]) -> DedupeDecision:
         if exact in known_keys:
             return DedupeDecision("merge", entry.id, reason="exact source ID")
 
+    if item.raw_metadata.get("fr_eu_enabled") or item.raw_metadata.get("fr_eu_only"):
+        from app.pipeline.fr_eu import employer
+        from app.pipeline.candidates import config
+        policy = config("fr_eu")
+        company = employer(item.company_raw, policy)
+        for entry in entries:
+            if _same_application_target(item, entry) and (company and employer(entry.company, policy) == company
+                    or normalize_company(entry.company) == normalize_company(item.company_raw) and item.company_raw):
+                return DedupeDecision("merge", entry.id, reason="same employer and application URL")
+        return DedupeDecision("create", reason="no matching official ID or application URL")
     normalized = normalize_item(item)
     best: tuple[float, IndexEntry] | None = None
     for entry in entries:

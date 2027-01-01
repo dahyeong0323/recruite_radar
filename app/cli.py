@@ -122,13 +122,13 @@ async def run(args) -> int:
         from app.vault.job_fit_audit import reevaluate_fit
         from app.career_audit import safe
         if not args.apply:
-            result = reevaluate_fit(settings.radar_root, v3=settings.career_v3)
+            result = reevaluate_fit(settings.radar_root, v3=settings.career_v3, fr_eu_mode=settings.fr_eu_mode)
             print(json.dumps(safe(result),ensure_ascii=False,indent=2))
             return 0
         async with operation_lock(settings.vault_root):
             if not settings.dry_run:
                 ensure_vault_checkout(settings)
-            result = reevaluate_fit(settings.radar_root, apply=args.apply, v3=settings.career_v3)
+            result = reevaluate_fit(settings.radar_root, apply=args.apply, v3=settings.career_v3, fr_eu_mode=settings.fr_eu_mode)
             if args.apply:
                 entries = rebuild_index(settings.radar_root)
                 write_dashboards(settings.radar_root, entries)

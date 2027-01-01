@@ -8,7 +8,8 @@ from app.utils.clock import today
 from app.utils.dates import days_until
 
 
-LIST_COMMANDS = {"/future", "/today", "/intern", "/junior", "/content", "/saved", "/deadline"}
+FR_COMMANDS = {"/france", "/fr_review"}
+LIST_COMMANDS = FR_COMMANDS | {"/future", "/today", "/intern", "/junior", "/content", "/saved", "/deadline"}
 HELP_TEXT = """사용할 수 있는 명령어
 
 /status - 봇과 공고 현황
@@ -24,6 +25,10 @@ HELP_TEXT = """사용할 수 있는 명령어
 
 def select_entries(command: str, entries: list[IndexEntry], *, timezone_name: str = "Asia/Seoul") -> list[IndexEntry]:
     active = [entry for entry in entries if entry.status == "active"]
+    if command in FR_COMMANDS:
+        from app.pipeline.fr_eu import eligible_entry
+        matches = [e for e in entries if eligible_entry(e, today(timezone_name), review=command == "/fr_review")]
+        return sorted(matches, key=lambda e: (-e.relevance_score, e.fr_eu.language != "required"))
     if command == "/future":
         return [e for e in entries if e.priority in {"A","S"} and e.application_status=="ineligible"]
     if command == "/intern":
@@ -68,6 +73,8 @@ def _deadline_text(entry: IndexEntry) -> str:
 
 def _list_message(command: str, entries: list[IndexEntry], *, limit: int = 8) -> tuple[str, dict | None]:
     labels = {
+        "/france": "불어 필수·우대 유럽 사업 공고",
+        "/fr_review": "불어 직무 확인 필요",
         "/future":"미래 참고용",
         "/today": "오늘 등록된 공고",
         "/intern": "인턴·트레이니 공고",
@@ -91,7 +98,12 @@ def _list_message(command: str, entries: list[IndexEntry], *, limit: int = 8) ->
             f"{entry.title}\n"
             f"{entry.content_subcategory or entry.sector} · {entry.seniority} · {_deadline_text(entry)} · 점수 {entry.relevance_score}"
         )
-        if entry.job_fit_score is not None:
+        if command in FR_COMMANDS:
+            from app.pipeline.fr_eu import label
+            blocks[-1] += f"\n{label(entry.fr_eu)} · {entry.fr_eu.work_location or '근무지 미상'}"
+            if command == "/fr_review":
+                blocks[-1] += "\n" + " · ".join(entry.fr_eu.reasons)
+        elif entry.job_fit_score is not None:
             checks = ' / '.join(entry.application_checks)
             blocks[-1] += f'\n직무 적합도 {entry.job_fit_score} · 지원 확인: {checks or "미확인 사항 없음"}'
         urls = entry.application_urls or entry.source_urls
@@ -105,16 +117,19 @@ def _list_message(command: str, entries: list[IndexEntry], *, limit: int = 8) ->
     return header + "\n\n" + "\n\n".join(blocks), markup
 
 
-async def handle_command(telegram: TelegramClient, chat_id: str, command: str, entries: list[IndexEntry], health: str) -> None:
+async def handle_command(telegram: TelegramClient, chat_id: str, command: str, entries: list[IndexEntry], health: str, *, fr_eu_enabled=False) -> None:
     command = command.split("@", 1)[0].lower()
+    help_text = HELP_TEXT
+    if fr_eu_enabled:
+        help_text += "\n/france - 불어 필수·우대 유럽 사업 공고\n/fr_review - 확인 필요 공고"
     if command in {"/status", "/health"}:
         await telegram.send_message(chat_id, _status_text(entries, health))
         return
     if command in {"/start", "/help"}:
-        await telegram.send_message(chat_id, HELP_TEXT)
+        await telegram.send_message(chat_id, help_text)
         return
-    if command not in LIST_COMMANDS:
-        await telegram.send_message(chat_id, "지원하지 않는 명령입니다.\n\n" + HELP_TEXT)
+    if command not in LIST_COMMANDS or command in FR_COMMANDS and not fr_eu_enabled:
+        await telegram.send_message(chat_id, "지원하지 않는 명령입니다.\n\n" + help_text)
         return
     selected = select_entries(command, entries)
     if not selected:

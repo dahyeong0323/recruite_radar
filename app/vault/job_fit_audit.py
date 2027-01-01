@@ -18,7 +18,7 @@ FIELDS = ('priority', 'relevance_score', 'actionability_score', 'job_fit_score',
           'duration_min_weeks', 'duration_max_weeks', 'summer_fit', 'summer_fit_reason')
 
 
-def reevaluate_fit(radar_root, *, apply=False, v3=False, include_unchanged=False):
+def reevaluate_fit(radar_root, *, apply=False, v3=False, include_unchanged=False, fr_eu_mode="off"):
     plans, skipped = [], []
     for path in sorted((radar_root / 'Jobs').rglob('*.md')):
         original = path.read_text(encoding='utf-8')
@@ -29,7 +29,7 @@ def reevaluate_fit(radar_root, *, apply=False, v3=False, include_unchanged=False
         source_text = _stored_source(body)
         source = metadata.get('source_primary')
         urls = metadata.get('source_urls') or []
-        if not source_text or not urls or not source:
+        if not urls or not source or not source_text and not (v3 and fr_eu_mode != "off"):
             skipped.append(path.name)
             continue
         active = metadata.get('status') == 'active'
@@ -43,7 +43,12 @@ def reevaluate_fit(radar_root, *, apply=False, v3=False, include_unchanged=False
         if v3:
             # Do not reclassify superseded snapshots as current requirements.
             import re
-            current = re.split(r"\n\n\[current source: ",source_text,1)[0]
+            current = re.split(r"\n\n\[(?:current source: |previous source\])", source_text, 1)[0]
+            current = re.sub(r"^\[current source: [^\]]+\]\n", "", current)
+            if fr_eu_mode != "off":
+                item.raw_metadata.update(detail_complete=metadata.get("detail_complete", False),
+                                         fr_eu_only=metadata.get("fr_eu_only", False),
+                                         fr_eu_initial=True)
             item_for_fit = item.model_copy(update={"body_text":current})
         result = classify_v3(item_for_fit) if v3 else classify_content(item) if category == 'Content' else classify_consumer(item, category)
         # Missing historical source text cannot erase previously established constraints.
@@ -62,9 +67,15 @@ def reevaluate_fit(radar_root, *, apply=False, v3=False, include_unchanged=False
                 result = result.model_copy(update=dict(application_status="ineligible", eligibility_status="ineligible",
                                                        application_score=0, actionability_score=0))
         fields = FIELDS + (tuple(CareerFields.model_fields) + ("category","sector","seniority","experience_min","experience_max","front_office","conversion_possible") if v3 else ())
-        updated = {**metadata, **{field: getattr(result, field) for field in fields}}
+        if v3 and fr_eu_mode != "off":
+            from app.pipeline.fr_eu import assess
+            result = assess(item_for_fit, result, fr_eu_mode)
+        if not result.fr_eu:
+            fields = tuple(field for field in fields if not field.startswith("fr_eu"))
+        values = result.model_dump(mode="json", include=set(fields))
+        updated = {**metadata, **values}
         updated['job_fit_policy_version'] = 3 if v3 else 2
-        if not active:
+        if not active and metadata.get('status') != 'pending':
             updated['status'] = 'closed'
         if not (include_unchanged and not apply) and all(updated.get(k) == metadata.get(k) for k in (*fields, 'job_fit_policy_version', 'status')):
             continue
@@ -79,6 +90,8 @@ def reevaluate_fit(radar_root, *, apply=False, v3=False, include_unchanged=False
                "source":source,"company":item.company_raw,'id': metadata['id'], 'title': metadata['title'], 'old_priority': metadata.get('priority'),
             'priority': result.priority, 'job_fit_score': result.job_fit_score,
             'application_status': result.application_status, 'checks': result.application_checks}
+        if result.fr_eu:
+            row["fr_eu"] = result.fr_eu.model_dump(exclude={"evidence"})
         plans.append((path, original, updated, body, item, result, row))
     if apply:
         # Back up every planned note before starting to change canonical records.

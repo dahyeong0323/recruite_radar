@@ -249,7 +249,11 @@ async def classify_item(item: SourceItem, settings: Settings) -> ClassificationR
         from app.pipeline.career import classify_v3
         from app.pipeline.review import review
         result = classify_v3(item)
-        return await review(item, result, settings)
+        result = await review(item, result, settings)
+        if settings.fr_eu_enabled:
+            from app.pipeline.fr_eu import assess
+            result = assess(item, result, settings.fr_eu_mode)
+        return result
     category = inferred_category(item)
     if category in {"Beauty / Consumer", "Gaming / Consumer Internet"}:
         return classify_consumer(item, category)

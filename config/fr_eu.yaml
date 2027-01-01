@@ -1,0 +1,65 @@
+keywords:
+  - 프랑스 사업개발
+  - 프랑스 시장
+  - 프랑스 마케팅
+  - 불어 인턴
+  - 프랑스어 인턴
+  - 스위스 사업개발
+  - 프랑스어 우대
+  - 불어 우대
+  - French preferred
+  - French market
+backfill_days: 14
+supporting_min: 2
+exceptions: []
+employers:
+  - employer_id: beautyselection
+    aliases: [뷰티셀렉션, Beauty Selection, Beautyselection]
+    kind: scaleup
+    evidence_url: https://www.yna.co.kr/view/AKR20220829109500017
+    verified_at: "2027-01-01"
+    ninehire: https://biodancecareer.ninehire.site/careers
+    enabled: true
+  - employer_id: oliveinternational
+    aliases: [올리브인터내셔널, Olive International, Oliveinternational]
+    kind: scaleup
+    evidence_url: https://www.fnnews.com/news/202311291839236102
+    verified_at: "2027-01-01"
+    ninehire: https://oliveinter.ninehire.site/
+    enabled: true
+markets:
+  FR: [프랑스, France, French market, französisch, Frankreich]
+  CH: [스위스, Suisse, Switzerland, Schweiz, Swiss market]
+  EU: [EU, 유럽연합, European Union, Union européenne]
+  AT: [오스트리아, Austria, Autriche]
+  BE: [벨기에, Belgium, Belgique]
+  BG: [불가리아, Bulgaria, Bulgarie]
+  HR: [크로아티아, Croatia, Croatie]
+  CY: [키프로스, Cyprus, Chypre]
+  CZ: [체코, Czechia, Czech Republic, Tchéquie]
+  DK: [덴마크, Denmark, Danemark]
+  EE: [에스토니아, Estonia, Estonie]
+  FI: [핀란드, Finland, Finlande]
+  DE: [독일, Germany, Allemagne, Deutschland]
+  GR: [그리스, Greece, Grèce]
+  HU: [헝가리, Hungary, Hongrie]
+  IE: [아일랜드, Ireland, Irlande]
+  IT: [이탈리아, Italy, Italie]
+  LV: [라트비아, Latvia, Lettonie]
+  LT: [리투아니아, Lithuania, Lituanie]
+  LU: [룩셈부르크, Luxembourg]
+  MT: [몰타, Malta, Malte]
+  NL: [네덜란드, Netherlands, Pays-Bas]
+  PL: [폴란드, Poland, Pologne]
+  PT: [포르투갈, Portugal]
+  RO: [루마니아, Romania, Roumanie]
+  SK: [슬로바키아, Slovakia, Slovaquie]
+  SI: [슬로베니아, Slovenia, Slovénie]
+  ES: [스페인, Spain, Espagne]
+  SE: [스웨덴, Sweden, Suède]
+cities:
+  FR: [파리, Paris, Lyon, 리옹]
+  CH: [제네바, Geneva, Genève, 취리히, Zurich, Zürich, Lausanne, 로잔]
+  DE: [베를린, Berlin]
+  IT: [밀라노, Milan]
+  ES: [마드리드, Madrid]

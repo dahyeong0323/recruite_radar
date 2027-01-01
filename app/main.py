@@ -159,7 +159,8 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
                 if event_service and text in {"/events", "/events_high", "/events_geneva", "/events_zurich", "/events_saved", "/events_watch", "/events_status"}:
                     await event_service.handle_command(client, chat_id, text)
                     return {"ok": True}
-                await handle_command(client, chat_id, text, load_index(settings.index_path), service._health_state())
+                await handle_command(client, chat_id, text, load_index(settings.index_path), service._health_state(),
+                                     fr_eu_enabled=settings.fr_eu_enabled)
     finally:
         await client.close()
     return {"ok": True}

@@ -100,6 +100,12 @@ def build_metadata(
     old_source_ids = existing.get("source_ids") or {}
     current_primary = str(existing.get("source_primary") or ("company" if old_source_ids.get("company") else ""))
     preserve_official = bool(existing and SOURCE_TRUST.get(current_primary, 0) > SOURCE_TRUST.get(item.source, 0))
+    fr = classification.fr_eu
+    incomplete = item.raw_metadata.get("detail_complete") is False
+    if existing.get("fr_eu") and incomplete and existing.get("detail_complete") and item.source != current_primary:
+        preserve_official = True
+    if fr and item.source == "company" and not incomplete:
+        preserve_official = False
     incoming_preferred = not preserve_official and SOURCE_TRUST.get(item.source, 0) > SOURCE_TRUST.get(current_primary, 0)
     source_id_history = {
         key: list(dict.fromkeys(str(value) for value in values if value))
@@ -124,6 +130,8 @@ def build_metadata(
     old_deadline = _date_only(existing.get("deadline"))
     incoming_deadline = _date_only(item.deadline)
     effective_active = None if preserve_official else item.active
+    if fr and item.source == "company" and not incomplete and not incoming_deadline:
+        old_deadline = None
     same_source = previous_source_id == item.source_id and not preserve_official
     new_post = bool(same_source and item.posted_at and existing.get("posted_at")
                     and _date_only(item.posted_at) > _date_only(existing["posted_at"]))
@@ -133,9 +141,15 @@ def build_metadata(
         effective_active is True or new_post or incoming_deadline and incoming_deadline >= today())
     removed = same_source and not incoming_deadline and not item.raw_metadata.get("detail_error") and (
         item.raw_metadata.get("deadline_removed") or reopen and (new_post or effective_active is True and (past_deadline or not old_deadline)))
-    deadline_date = old_deadline if preserve_official and old_deadline else None if removed else incoming_deadline or old_deadline
+    deadline_date = old_deadline if preserve_official and (old_deadline or existing.get("fr_eu")) else None if removed else incoming_deadline or old_deadline
     status = "closed" if effective_active is False or deadline_date and deadline_date < today() else (
         "active" if effective_active is True or reopen else existing.get("status", "active"))
+    if fr and incomplete and not preserve_official and status != "closed" and (classification.fr_eu_only or item.source != "saramin"):
+        status = "pending"
+    if fr and not preserve_official and current_primary != "company" and item.source != "company" and existing:
+        if (existing.get("status") == "closed" and item.active is True or
+                existing.get("status") == "active" and item.active is False):
+            status = "pending"
     history = list(existing.get("cycle_history") or [])
     if reopen or removed:
         history.append({"at": _iso(now), "posted_at": existing.get("posted_at"), "deadline": existing.get("deadline"),
@@ -263,6 +277,24 @@ def build_metadata(
         if student_eligible is False or status == "closed":
             metadata.update(application_status="ineligible", eligibility_status="ineligible",
                             actionability_score=0, application_score=0)
+    if not fr or preserve_official:
+        for key in ("fr_eu", "fr_eu_only", "fr_eu_suppressed"):
+            if key in existing:
+                metadata[key] = existing[key]
+            else:
+                metadata.pop(key, None)
+    else:
+        metadata["fr_eu"] = fr.model_dump(mode="json")
+        metadata["fr_eu_only"] = classification.fr_eu_only and (not existing or existing.get("fr_eu_only", False))
+        metadata["fr_eu_suppressed"] = bool(existing.get("fr_eu_suppressed") or classification.fr_eu_suppressed
+                                            or item.raw_metadata.get("historical") or existing.get("historical"))
+        metadata["detail_complete"] = not incomplete
+        if classification.fr_eu_only and item.active is not True and status != "closed":
+            metadata["status"] = "pending"
+        metadata["detail_source"] = item.raw_metadata.get("detail_source", item.source)
+        metadata["role_sections"] = item.raw_metadata.get("role_sections")
+        if incomplete and (classification.fr_eu_only or item.source != "saramin"):
+            metadata["classification_status"] = "classification_pending"
     metadata["material_fingerprint"] = canonical_material_fingerprint(metadata)
     if existing.get("suppressed_fingerprint"):
         metadata["suppressed_fingerprint"] = existing["suppressed_fingerprint"]
@@ -336,12 +368,21 @@ def render_job_note(
             current_block = f"[current source: {item.source}]\n{source_text}"
             # Keep the full prior evidence even when a transient response is a
             # strict subset of it. Avoid adding the same current snapshot twice.
-            if current_block in previous_source:
+            if metadata.get("fr_eu") and metadata.get("source_primary") == item.source and not item.raw_metadata.get("detail_error"):
+                if previous_source.startswith(current_block + "\n"):
+                    source_text = previous_source
+                else:
+                    source_text = f"{current_block}\n\n[previous source]\n{previous_source}"
+            elif current_block in previous_source:
                 source_text = previous_source
             elif metadata.get("source_primary") == item.source and item.source in {"company", "saramin", "kvca", "vcs", "kofia"}:
                 source_text = f"{current_block}\n\n{previous_source}"
             else:
                 source_text = f"{previous_source}\n\n{current_block}"
+    screening = metadata.get("fr_eu")
+    fr_line = ""
+    if screening:
+        fr_line = f"- **FR/EU** {screening['decision']} · {screening['language']} · {', '.join(screening['markets'])} · {screening['eligibility']}"
     body = f"""# {metadata.get('company') or 'Unknown Company'} — {metadata.get('title') or item.title_raw}
 
 ## 한눈에 보기
@@ -357,7 +398,7 @@ def render_job_note(
 - **Relevance:** {metadata.get('relevance_score')}/100
 - **Actionability:** {metadata.get('actionability_score')}/100
 {('- **직무 적합도:** ' + str(metadata.get('job_fit_score')) + '/100' + chr(10) + '- **지원 가능성:** ' + str(metadata.get('application_status')) + chr(10) + '- **확인 사항:** ' + (' / '.join(metadata.get('application_checks') or []) or '없음')) if metadata.get('job_fit_score') is not None else ''}
-- **User status:** `{metadata.get('user_status')}`
+- **User status:** `{metadata.get('user_status')}`{chr(10) + fr_line if fr_line else ""}
 
 ## 핵심 업무
 

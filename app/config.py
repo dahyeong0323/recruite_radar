@@ -61,6 +61,7 @@ class Settings:
     github_token: str | None = None
     ssh_deploy_key: str | None = None
     career_v3: bool = False
+    fr_eu_mode: str = "off"
     career_llm: bool = False
     saramin_daily_limit: int = 470
     saramin_keywords_per_run: int = 8
@@ -85,6 +86,22 @@ class Settings:
     event_coverage_enabled: bool = False
     event_search_free_month: str | None = None
     event_spool_path: Path | None = None
+
+    def __post_init__(self):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        if self.fr_eu_mode not in {"off", "shadow", "live"}:
+            raise ValueError("FR_EU_MODE must be off, shadow or live")
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError) as error:
+            raise ValueError("Invalid TZ") from error
+        if self.fr_eu_mode != "off" and not self.career_v3:
+            import logging
+            logging.getLogger(__name__).warning("FR_EU_MODE disabled because CAREER_V3 is false")
+
+    @property
+    def fr_eu_enabled(self):
+        return self.career_v3 and self.fr_eu_mode != "off"
 
     @property
     def secrets(self) -> tuple[str | None, ...]:
@@ -159,6 +176,7 @@ def load_settings(project_root: Path | None = None) -> Settings:
         github_token=os.getenv("GITHUB_TOKEN") or None,
         ssh_deploy_key=os.getenv("SSH_DEPLOY_KEY") or None,
         career_v3=_bool_env("CAREER_V3", False),
+        fr_eu_mode=os.getenv("FR_EU_MODE", "off").strip().lower(),
         career_llm=_bool_env("CAREER_LLM", False),
         saramin_daily_limit=int(os.getenv("SARAMIN_DAILY_LIMIT", "470")),
         saramin_keywords_per_run=int(os.getenv("SARAMIN_KEYWORDS_PER_RUN", "8")),

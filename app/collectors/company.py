@@ -86,6 +86,13 @@ class CompanyCollector(CollectorBase):
         super().__init__(settings, client)
         self.detail_fetches = self.postings_scanned = self.pages_scanned = 0
         self.companies = companies or official_content_companies(settings.project_root)
+        self.fr_details = self.detail_failures = 0
+        if settings.fr_eu_enabled and companies is None:
+            from app.pipeline.candidates import config
+            self.companies = [*self.companies, *(
+                {**row, "id": row["employer_id"], "collector": "ninehire"}
+                for row in config("fr_eu")["employers"] if row.get("enabled") and row.get("ninehire")
+            )]
 
     async def _item_from_detail(
         self, company: dict, posting_id: str, url: str, title: str, summary: str,
@@ -233,7 +240,12 @@ class CompanyCollector(CollectorBase):
         for company in self.companies:
             try:
                 adapter = company["collector"]
-                if adapter == "naver_board":
+                if adapter == "ninehire" and self.settings.fr_eu_enabled:
+                    from app.collectors.ninehire import collect
+                    prefix = str(company["id"]) + ":"
+                    initial = not any(sid.startswith(prefix) for sid in known_ids)
+                    items = await collect(self, company, known_ids, refresh_ids, initial)
+                elif adapter == "naver_board":
                     items = await self._naver_board(company, known_ids, refresh_ids, max_pages or 100)
                 elif adapter in {"greeting", "jyp_greeting"}:
                     items = await self._greeting(company, known_ids, refresh_ids)

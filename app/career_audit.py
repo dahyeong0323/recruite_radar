@@ -30,7 +30,7 @@ def report(settings, args):
     system = settings.radar_root / "_System"
     stats = read(system / "career_metrics.json")
     if args.command in {"audit-filters", "preview-ranking", "explain-job"}:
-        result = reevaluate_fit(settings.radar_root, v3=True, include_unchanged=True)
+        result = reevaluate_fit(settings.radar_root, v3=True, include_unchanged=True, fr_eu_mode=settings.fr_eu_mode if settings.fr_eu_enabled else "off")
         rows = sorted(result["rows"], key=lambda r: -r["job_fit_score"])
         if args.command == "explain-job":
             return safe(

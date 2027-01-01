@@ -9,7 +9,7 @@ from app.utils.text import clean_text
 
 def enrich_source_item(item: SourceItem) -> SourceItem:
     """Fill only deterministic fields evidenced by the source text."""
-    if item.deadline is not None or not item.body_text:
+    if item.deadline is not None or not item.body_text or item.raw_metadata.get("detail_complete") is False:
         return item
     deadline = parse_deadline(item.body_text)
     if deadline is None:

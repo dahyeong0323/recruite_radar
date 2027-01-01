@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import threading
 from datetime import datetime, timezone, timedelta
-from app.keyword_plan import tiers, due
+from app.keyword_plan import tiers, select_keywords
 from app.pipeline.candidates import config
 from pathlib import Path
 from typing import Any
@@ -158,11 +158,17 @@ class SaraminCollector(CollectorBase):
 
         self.reserve_attempt = self.ledger.reserve
         self.planned = settings.career_v3 and keywords is None
+        self.fr_keywords = []
         self.pages_scanned = self.postings_scanned = self.detail_fetches = 0
         self.progress = []
         self.attempts = {}
         if self.planned:
             self.levels = tiers([*self.keywords,*self.content_keywords])
+            if settings.fr_eu_enabled:
+                from app.keyword_plan import fr_terms
+                self.fr_keywords = fr_terms(self.levels)
+                self.levels.update(dict.fromkeys(self.fr_keywords, 3))
+                self.keywords.extend(self.fr_keywords)
             self.ledger.limit = min(470,settings.saramin_daily_limit)
             self.ledger.limit -= min(self.ledger.limit//10,config("search_keywords")["reserve"])
             self.reserve_attempt = self._reserve
@@ -215,7 +221,13 @@ class SaraminCollector(CollectorBase):
         ]
         raw_company = clean_text(_dig(company, "detail", "name") or company.get("name")) or None
         content_company = content_company_for(raw_company, self.settings.project_root)
-        if (content_company or self.planned) and not is_target_posting(title, f"{job_type} {experience}") and (
+        fr_candidate = False
+        if self.settings.fr_eu_enabled:
+            from app.pipeline.fr_eu import candidate
+            fr_candidate = candidate(title, raw_company, f"{job_type} {experience}")
+            if keyword in self.fr_keywords and not fr_candidate:
+                return None
+        if not fr_candidate and (content_company or self.planned) and not is_target_posting(title, f"{job_type} {experience}") and (
             not self.planned or not is_target_posting(title, clean_text(_dig(position,"job-code","name"))+" "+experience)
         ):
             return None
@@ -231,6 +243,9 @@ class SaraminCollector(CollectorBase):
             discovered_at=datetime.now().astimezone(),
             raw_metadata={
                 "keyword_query": keyword, "api_job": job, "location": location,
+                **({"detail_complete": False, "detail_source": "saramin_summary",
+                    "fr_eu_only": keyword in self.fr_keywords or fr_candidate and not is_target_posting(title, f"{job_type} {experience}")}
+                   if self.settings.fr_eu_enabled else {}),
                 "employment_type": job_type or None, "experience_level": experience or None,
                 **({"category": "Content"} if content_company else {}),
                 "company_id": content_company.get("id") if content_company else None,
@@ -285,6 +300,9 @@ class SaraminCollector(CollectorBase):
                 if item and (filter_name == "updated_min" or item.source_id not in known_ids or item.source_id in refresh_ids):
                     if self.planned and item.posted_at and not self.ledger_baseline.get(keyword) and item.posted_at.timestamp() < (datetime.now(timezone.utc)-timedelta(hours=config("search_keywords")["initial_alert_hours"])).timestamp():
                         item.raw_metadata["historical"] = True
+                    if self.settings.fr_eu_enabled and item.raw_metadata.get("fr_eu_only"):
+                        from app.keyword_plan import mark_fr_query
+                        mark_fr_query(item, keyword not in self.ledger_baseline or not item.posted_at)
                     results.setdefault(item.source_id,item)
             total = self._total(payload)
             if total is not None and (page_index + 1) * 100 >= total:
@@ -313,7 +331,8 @@ class SaraminCollector(CollectorBase):
             used = data["days"].get(today(self.settings.timezone).isoformat(),0)
             self.remaining = min(max(0,total-used),max(2,total//12))
             size = self.settings.saramin_keywords_per_run+self.settings.saramin_content_keywords_per_run
-            keywords = due(self.levels,data.get("schedule",{}),min(size,self.remaining//2),current)
+            keywords = select_keywords(self, self.levels, data.get("schedule", {}), min(size, self.remaining // 2), current)
+            self.fr_search_count = len(keywords)
             if self.remaining<2:
                 raise SaraminQuotaExceeded("daily safety reserve reached")
             stamp = current.isoformat()

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 CURRENT_PARSER_VERSION = 3
 SourceName = Literal["kvca", "vcs", "kofia", "saramin", "linkedin", "company", "linkareer", "jobkorea"]
-Category = Literal["Finance", "Content", "Beauty / Consumer", "Gaming / Consumer Internet"]
+Category = Literal["Finance", "Content", "Beauty / Consumer", "Gaming / Consumer Internet", "Unknown"]
 SummerFit = Literal["HIGH", "POSSIBLE", "LOW", "INELIGIBLE", "UNKNOWN"]
 ContentSubcategory = Literal[
     "Content Strategy", "Global Strategy / Global Business", "IP Business",
@@ -113,7 +113,29 @@ class SourceItem(BaseModel):
         return value
 
 
+class FrEuEvidence(BaseModel):
+    kind: str
+    section: str
+    quote: str = Field(max_length=160)
+    source_id: str
+
+
+class FrEuAssessment(BaseModel):
+    version: int = 1
+    decision: Literal["match", "review", "reject", "off"]
+    language: Literal["required", "preferred", "selectable", "none"]
+    markets: list[str]
+    work_location: str | None
+    role_signals: list[str]
+    eligibility: Literal["pass", "review", "reject"]
+    reasons: list[str]
+    evidence: list[FrEuEvidence]
+
+
 class CareerFields(BaseModel):
+    fr_eu: FrEuAssessment | None = None
+    fr_eu_only: bool = False
+    fr_eu_suppressed: bool = False
     classification_version: str | None = None
     industry_tags: list[str] = Field(default_factory=list)
     employer_type: str | None = None
@@ -233,6 +255,7 @@ class IndexEntry(CareerFields):
 
 
 class RunMetrics(BaseModel):
+    fr_eu_counts: dict[str, int] = Field(default_factory=dict)
     keyword_results: dict[str, dict[str,int]] = Field(default_factory=dict)
     run_id: str
     started_at: datetime

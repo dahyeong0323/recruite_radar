@@ -47,7 +47,7 @@ def save_state(path, data):
 
 
 def delivery_is_reserved(row: dict[str, Any], *, as_of: datetime | None = None) -> bool:
-    if row.get("state") in {"delivered", "sending", "delivery_unknown", "rejected"}:
+    if row.get("state") in {"delivered", "sending", "delivery_unknown", "rejected", "cancelled"}:
         return True
     return bool(row.get("next_retry_at") and datetime.fromisoformat(row["next_retry_at"]) > (as_of or now()))
 

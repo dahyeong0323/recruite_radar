@@ -49,6 +49,13 @@ class IngestionPipeline:
         entries = self._entries()
         for raw_item in items:
             item = enrich_source_item(raw_item)
+            if self.settings.fr_eu_enabled:
+                from app.pipeline.fr_eu import FRENCH, markets
+                from app.pipeline.candidates import has, config
+                relevant = (item.raw_metadata.get("fr_eu_only") or has(FRENCH, item.body_text + " " + item.title_raw)
+                            or markets(item.title_raw, config("fr_eu")))
+                if relevant:
+                    item = item.model_copy(update={"raw_metadata": {**item.raw_metadata, "fr_eu_enabled": True}})
             decision = decide(item, entries)
             if decision.action == "ambiguous":
                 target = next((entry for entry in entries if entry.id == decision.canonical_id), None)
@@ -58,6 +65,18 @@ class IngestionPipeline:
                     decision = decision.__class__("create", reason="semantic duplicate judge rejected")
             try:
                 classification = await classify_item(item, self.settings)
+                if self.settings.fr_eu_enabled and classification.fr_eu:
+                    counts = metrics.fr_eu_counts
+                    assessment = classification.fr_eu
+                    key = assessment.decision if assessment.eligibility == "pass" else assessment.eligibility
+                    if assessment.decision == "reject":
+                        key = "reject"
+                    counts[key] = counts.get(key, 0) + 1
+                    if key == "match":
+                        kind = "overlap" if classification.priority in ("S", "A") else "additional"
+                        counts[kind] = counts.get(kind, 0) + 1
+                    for reason in assessment.reasons:
+                        counts[reason] = counts.get(reason, 0) + 1
                 if classification.status == "classification_pending":
                     metrics.classification_failures += 1
                 if classification.sector == "Irrelevant":

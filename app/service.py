@@ -37,6 +37,21 @@ def can_notify(entry):
             and (not entry.suppressed_fingerprint or entry.suppressed_fingerprint != (entry.material_fingerprint or entry.fingerprint)))
 
 
+def immediate_route(entry, settings):
+    if not can_notify(entry):
+        return None
+    if not entry.fr_eu_only and entry.priority in {"A", "S"}:
+        finance = entry.front_office and entry.sector in {"VC", "CVC", "PE", "IB"}
+        consumer = entry.category in {"Content", "Beauty / Consumer", "Gaming / Consumer Internet"}
+        if entry.classification_version or (finance or consumer) and entry.seniority in {"Intern", "Trainee"}:
+            return "general"
+    if settings.fr_eu_enabled and settings.fr_eu_mode == "live" and not entry.fr_eu_suppressed:
+        from app.pipeline.fr_eu import eligible_entry
+        if eligible_entry(entry, today(settings.timezone)):
+            return "fr_eu"
+    return None
+
+
 class RadarService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -153,6 +168,7 @@ class RadarService:
                     sync_result = await git_operation(self._git().sync_remote)
                 if not sync_result.pushed:
                     raise RuntimeError(sync_result.message)
+            self.fr_sent = 0
             metrics = await self.pipeline.ingest(items, source=source)
             metrics.list_items_seen = len(items)
             metrics.new_source_items = len(items)
@@ -206,6 +222,12 @@ class RadarService:
                 health_notes.append(f"{source}: {len(collector.errors)} detail page(s) fell back to list metadata.")
             if metrics.errors:
                 health_notes.append(f"{source}: partial run; watermark preserved.")
+            if self.settings.fr_eu_enabled:
+                from app.keyword_plan import record_fr_eu
+                try:
+                    record_fr_eu(self.settings, collector, metrics, self.fr_sent)
+                except (OSError, ValueError, TypeError):
+                    metrics.errors.append("FR/EU metrics unavailable")
             append_run_log(self.settings.radar_root, metrics, secrets=self.settings.secrets)
             write_health_note(
                 self.settings.radar_root,
@@ -283,16 +305,21 @@ class RadarService:
         try:
             incoming = {(item.source, item.source_id): item for item in items}
             failures = 0
-            for entry in sorted(entries, key=lambda e: e.priority != "S"):
-                if entry.id in sent or entry.priority not in {"A","S"} or not can_notify(entry):
+            for entry in sorted(entries, key=lambda e: (e.priority != "S", -e.relevance_score,
+                                                       e.fr_eu.language != "required" if e.fr_eu else True)
+                                if self.settings.fr_eu_enabled else (e.priority != "S",)):
+                route = immediate_route(entry, self.settings)
+                if entry.id in sent:
+                    continue
+                if not route:
+                    if entry.fr_eu:
+                        previous = load_delivery_state(outbox_path)["jobs"].get(entry.id, {})
+                        if previous.get("route") == "fr_eu" and previous.get("state") in {"failed", "reservation_failed"}:
+                            set_delivery(outbox_path, entry.id, "cancelled", fingerprint=previous.get("fingerprint"), route="fr_eu")
+                            await self._persist("radar: cancel no longer eligible FR/EU alert")
                     continue
                 if incoming and entry.classification_version and not any(
                         (source, sid) in incoming for source, sid in entry.source_ids.items() if sid):
-                    continue
-                finance_alert = entry.front_office and entry.seniority in {"Intern", "Trainee"} and entry.sector in {"VC", "CVC", "PE", "IB"}
-                content_alert = entry.category == "Content" and entry.seniority in {"Intern", "Trainee"}
-                consumer_alert = entry.category in {"Beauty / Consumer", "Gaming / Consumer Internet"} and entry.seniority in {"Intern", "Trainee"}
-                if not (entry.classification_version or finance_alert or content_alert or consumer_alert):
                     continue
                 delivery = load_delivery_state(outbox_path).get("jobs", {}).get(entry.id) or {}
                 alert_fingerprint = entry.material_fingerprint or entry.fingerprint
@@ -304,6 +331,13 @@ class RadarService:
                 if delivered_current or delivery.get("state") != "delivered" and delivery_is_reserved(delivery, as_of=now()):
                     continue
                 frontmatter, body = parse_frontmatter((self.settings.vault_root / entry.file_path).read_text(encoding="utf-8"))
+                if route == "fr_eu":
+                    from app.vault.index import _entry_from_note
+                    latest = _entry_from_note(self.settings.vault_root / entry.file_path, self.settings.radar_root)
+                    if not latest or immediate_route(latest, self.settings) != route or latest.fr_eu != entry.fr_eu:
+                        continue
+                    if frontmatter.get("telegram_alerted_at") or delivery.get("state") == "delivered":
+                        continue
                 recorded_fingerprint = frontmatter.get("telegram_alert_fingerprint")
                 if frontmatter.get("telegram_alerted_at") and (not recorded_fingerprint or recorded_fingerprint == alert_fingerprint):
                     continue
@@ -362,11 +396,13 @@ class RadarService:
                     preferred_skills=frontmatter.get("preferred_skills") or [],
                     conversion_possible=frontmatter.get("conversion_possible"),
                 )
+                if not self.settings.fr_eu_enabled or self.settings.fr_eu_mode != "live" or entry.fr_eu_suppressed:
+                    classification.fr_eu = None
                 text, markup = job_alert(entry.id, source_item, classification)
                 attempts = delivery.get("attempts", 0) + 1 if delivery.get("fingerprint") == alert_fingerprint else 1
-                set_delivery(outbox_path, entry.id, "sending", fingerprint=alert_fingerprint, attempts=attempts)
+                set_delivery(outbox_path, entry.id, "sending", fingerprint=alert_fingerprint, attempts=attempts, route=route)
                 if not await self._persist("radar: reserve Telegram alert"):
-                    set_delivery(outbox_path, entry.id, "reservation_failed", fingerprint=alert_fingerprint, attempts=attempts - 1)
+                    set_delivery(outbox_path, entry.id, "reservation_failed", fingerprint=alert_fingerprint, attempts=attempts - 1, route=route)
                     raise RuntimeError("could not durably reserve Telegram alert")
                 try:
                     receipt = await client.send_message(self.settings.telegram_chat_id, text, reply_markup=markup)
@@ -374,14 +410,16 @@ class RadarService:
                     if type(message_id) is not int or message_id <= 0:
                         raise ValueError("Telegram receipt missing")
                 except Exception as error:
-                    set_delivery(outbox_path, entry.id, fingerprint=alert_fingerprint,
+                    set_delivery(outbox_path, entry.id, fingerprint=alert_fingerprint, route=route,
                                  detail=safe_exception("Telegram", error, self.settings.secrets),
                                  **failure_receipt(error, attempts, now()))
                     if not await self._persist("radar: record failed Telegram alert"):
                         raise RuntimeError("Telegram failure receipt push failed")
                     failures += 1
                     continue
-                set_delivery(outbox_path, entry.id, "delivered", fingerprint=alert_fingerprint, message_id=message_id)
+                set_delivery(outbox_path, entry.id, "delivered", fingerprint=alert_fingerprint, message_id=message_id, route=route)
+                if classification.fr_eu and classification.fr_eu.decision == "match":
+                    self.fr_sent = getattr(self, "fr_sent", 0) + 1
                 await mark_alerted(self.settings.radar_root, entry.id, fingerprint=alert_fingerprint)
                 if not await self._persist("radar: record delivered Telegram alert"):
                     raise RuntimeError("Telegram delivered but delivery receipt push failed")
@@ -421,12 +459,13 @@ class RadarService:
         immediate_state = load_delivery_state(self.settings.radar_root / "_System" / "notification_outbox.json").get("jobs", {})
         selected = [
             entry for entry in entries
-            if can_notify(entry) and entry.priority == "B"
+            if can_notify(entry) and entry.priority == "B" and not entry.fr_eu_only
+            and not (entry.fr_eu and self._scheduled_reserved(immediate_state, entry.id, entry))
             and not self._scheduled_reserved(digest_state, entry.id, entry)
         ]
         pending_a = []
         for entry in entries:
-            if not can_notify(entry) or entry.priority not in {"S","A"}:
+            if not can_notify(entry) or entry.priority not in {"S","A"} or entry.fr_eu_only:
                 continue
             frontmatter, _ = parse_frontmatter((self.settings.vault_root / entry.file_path).read_text(encoding="utf-8"))
             if (not frontmatter.get("telegram_alerted_at") and not delivery_is_reserved(immediate_state.get(entry.id) or {})
@@ -532,7 +571,7 @@ class RadarService:
         reminder_path = self.settings.radar_root / "_System" / "reminder_state.json"
         reminder_state = load_delivery_state(reminder_path).get("jobs", {})
         current_day = today(self.settings.timezone)
-        due = [entry for entry in entries if can_notify(entry) and entry.user_status in {"interested", "will_apply"} and entry.deadline]
+        due = [entry for entry in entries if can_notify(entry) and not entry.fr_eu_only and entry.user_status in {"interested", "will_apply"} and entry.deadline]
         due = [entry for entry in due if (entry.deadline - current_day).days in {1, 3}]
         due = [entry for entry in due if not delivery_is_reserved(
             reminder_state.get(f"{entry.id}:{current_day.isoformat()}:{(entry.deadline - current_day).days}", {}))]

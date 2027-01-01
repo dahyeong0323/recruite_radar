@@ -108,7 +108,7 @@ def classify_v3(item):
     context = " ".join([title, *work])
     employer = company(item.company_raw)
     inferred = inferred_category(item)
-    category = inferred or "Finance"
+    category = inferred or ("Unknown" if item.raw_metadata.get("fr_eu_only") else "Finance")
     tags = set(employer.get("industry_tags", []))
     if inferred and not item.raw_metadata.get("industry_unknown"):
         tags.add(category)

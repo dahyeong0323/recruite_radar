@@ -63,6 +63,7 @@ class DiscoveryCollector(CollectorBase):
         self.first_ids: dict[str, str | None] = {}
         self._selected_count = 0
         self._state_path = settings.radar_root / "_System" / "discovery_state.json"
+        self.fr_keywords = []
         self.resume = dict(self._state().get(self.source,{}).get("resume",{}))
 
     async def __aenter__(self):
@@ -91,6 +92,10 @@ class DiscoveryCollector(CollectorBase):
         if self.settings.career_v3:
             from app.pipeline.candidates import config
             terms = list(dict.fromkeys([t for group in config("search_keywords")["tiers"] for t in group]+terms))
+        if self.settings.fr_eu_enabled and self.source == "linkareer":
+            from app.keyword_plan import fr_terms
+            self.fr_keywords = fr_terms(terms)
+            terms.extend(self.fr_keywords)
         return terms
 
     def _keyword_window(self) -> list[str]:
@@ -105,14 +110,16 @@ class DiscoveryCollector(CollectorBase):
         count = max(1, min(int(getattr(self.settings, f"{self.source}_keywords_per_run")), len(keywords)))
         self._selected_count = count
         if self.settings.career_v3:
-            from app.keyword_plan import due, tiers
+            from app.keyword_plan import select_keywords, tiers
             levels = tiers(keywords)
             history = {k:{"success":r["last_crawled_at"],"attempt":r["last_crawled_at"]}
                        for k,r in row.get("watermarks",{}).items() if r.get("last_crawled_at")}
             pending = [k for k in self.resume if k in keywords]
-            selected = due({k:levels[k] for k in keywords if k not in pending},history,count,datetime.now(timezone.utc))
-            self._selected_count = min(count,len(pending+selected))
-            return (pending+selected)[:count]
+            selected = select_keywords(self, {k: levels[k] for k in keywords}, history, count,
+                                       datetime.now(timezone.utc), pending)
+            self._selected_count = len(selected)
+            self.initial_queries = set(keywords) - history.keys()
+            return selected
         return [keywords[(start + offset) % len(keywords)] for offset in range(count)]
 
     def commit_cursor(self) -> None:
@@ -166,6 +173,8 @@ class DiscoveryCollector(CollectorBase):
         encountered: set[str] = set()
         for keyword_index, keyword in enumerate(selected):
             previous_page: tuple[str, ...] | None = None
+            if self.settings.fr_eu_enabled:
+                self.fr_search_count = getattr(self, "fr_search_count", 0) + 1
             progress = self.resume.pop(keyword,{})
             start = min(progress.get("page",1),page_limit)
             for page in range(start, page_limit + 1):
@@ -198,24 +207,40 @@ class DiscoveryCollector(CollectorBase):
                         continue
                     if entry.source_id in known_ids and entry.source_id not in refresh_ids:
                         continue
-                    if not is_junior_title(entry.title, str(entry.metadata.get("employment_type") or "")):
+                    fr_candidate = False
+                    if self.fr_keywords:
+                        from app.pipeline.fr_eu import candidate
+                        fr_candidate = candidate(entry.title, entry.company, entry.metadata.get("employment_type") or "")
+                    if keyword in self.fr_keywords and not fr_candidate:
+                        continue
+                    if not fr_candidate and not is_junior_title(entry.title, str(entry.metadata.get("employment_type") or "")):
                         self.exclusions["no_junior_or_role_signal"]=self.exclusions.get("no_junior_or_role_signal",0)+1
                         continue
                     probe = SourceItem(source=self.source, source_id=entry.source_id, source_url=entry.url,
                                        company_raw=entry.company, title_raw=entry.title,
                                        discovered_at=datetime.now(timezone.utc), raw_metadata=entry.metadata)
                     category = inferred_category(probe)
-                    if category is None and self.settings.career_v3:
+                    if category is None and fr_candidate:
+                        entry.metadata.update(industry_unknown=True, fr_eu_only=True)
+                    elif category is None and self.settings.career_v3:
                         from app.pipeline.candidates import matches
                         # Keep adjacent roles for detail assessment without asserting a finance industry.
                         if matches("Business & Strategy",entry.title) or re.search("투자팀|심사역|리서치|전략실",entry.title):
                             category = "Finance"
                             entry.metadata["industry_unknown"] = True
-                    if category is None:
+                    if category is None and not fr_candidate:
                         self.exclusions["industry_unknown"]=self.exclusions.get("industry_unknown",0)+1
                         continue
                     entry.metadata["keyword_query"] = keyword
-                    entry.metadata["category"] = category
+                    if category is not None:
+                        entry.metadata["category"] = category
+                    if keyword in self.fr_keywords or entry.metadata.get("fr_eu_only"):
+                        from app.pipeline.candidates import config
+                        initial = keyword in self.initial_queries or not entry.posted_at
+                        if entry.posted_at:
+                            from datetime import timedelta
+                            initial |= entry.posted_at < datetime.now(timezone.utc) - timedelta(days=config("fr_eu")["backfill_days"])
+                        entry.metadata.update(fr_eu_only=True, fr_eu_initial=initial, historical=initial)
                     if self.detail_fetches >= max(1, self.settings.discovery_max_details):
                         # This keyword is only partially scanned. Retry it next run.
                         self.resume[keyword] = {"page":page, "ids":sorted(seen),"first":self.first_ids.get(keyword)}
@@ -225,7 +250,10 @@ class DiscoveryCollector(CollectorBase):
                     try:
                         seen.add(entry.source_id)
                         self.detail_fetches += 1
-                        results.append(self.parse_detail(await self.get_text(entry.url), entry))
+                        item = self.parse_detail(await self.get_text(entry.url), entry)
+                        if self.settings.fr_eu_enabled:
+                            item.raw_metadata.update(detail_source=self.source, detail_complete=True)
+                        results.append(item)
                     except Exception as error:  # list facts remain valuable; no fake detail fields
                         if any(code in str(error).casefold() for code in ("403", "429", "captcha", "blocked")):
                             self.blocked = True
@@ -234,6 +262,8 @@ class DiscoveryCollector(CollectorBase):
                         self.errors.append(f"{entry.source_id}: {type(error).__name__}: {safe_exception(self.source, error, self.settings.secrets)}")
                         fallback = self.fallback_item(entry, error)
                         fallback.raw_metadata.update(entry.metadata)
+                        if self.settings.fr_eu_enabled:
+                            fallback.raw_metadata.update(detail_source=self.source, detail_complete=False)
                         results.append(fallback)
                 if page * max(1, len(entries)) >= total:
                     break
@@ -300,7 +330,19 @@ class LinkareerCollector(DiscoveryCollector):
         soup = self.soup(source_html)
         for node in soup.select("script, style"):
             node.decompose()
-        body = clean_text(soup.get_text("\n", strip=True))
+        if self.settings.fr_eu_enabled:
+            from app.collectors.ninehire import detail_lines
+            from urllib.parse import urlsplit
+            links = []
+            for a in soup.select("a[href]"):
+                url = urlsplit(a["href"])
+                if url.scheme == "https" and url.hostname and url.hostname.endswith(".ninehire.site") and url.path.startswith("/job_posting/"):
+                    links.append(url._replace(query="", fragment="").geturl())
+            if links:
+                entry.metadata["application_urls"] = links
+            body = detail_lines(soup)
+        else:
+            body = clean_text(soup.get_text("\n", strip=True))
         if len(body) < 30:
             raise StructuralDriftError("Linkareer detail body too short")
         return SourceItem(source=self.source, source_id=entry.source_id, source_url=entry.url,
